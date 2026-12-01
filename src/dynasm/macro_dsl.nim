@@ -446,8 +446,10 @@ const aesMnemonics = ["aesenc", "aesenclast", "aesdec", "aesdeclast",
 const aesKeyGenMnemonic = "aeskeygenassist"
 const aesIntMnemonics = ["pxor", "movdqa", "movdqu"]
 
-# SHA-NI (x64 only, no VEX forms). Same 2-operand xmm/xmm-or-m128 shape
-# as the AES-NI round instructions, so they share validators/dispatch.
+# SHA-NI (x64 only; plain 0F 38, no prefix, no VEX — verified against
+# clang).
+# Same 2-operand xmm/xmm-or-m128 shape as the AES-NI round instructions,
+# so they share validators/dispatch.
 const shaMnemonics = ["sha256rnds2", "sha256msg1", "sha256msg2"]
 
 # GHASH SSE set (PCLMULQDQ era, legacy prefixes only). Split by operand

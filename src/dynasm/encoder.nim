@@ -1135,25 +1135,6 @@ proc aes38Opcode*(mn: string): uint8 =
     raise impossibleRelocation("unknown AES-NI " & mn)
 
 # --------------------------------------------------------------------------
-# SHA-NI (x64 only, no VEX/AVX forms). Same 66 0F 38 /r shape as AES-NI:
-# CB = RNDS2 (2 rounds, implicit XMM0 carries W+K), CC = MSG1, CD = MSG2.
-# --------------------------------------------------------------------------
-
-proc sha38Opcode*(mn: string): uint8 =
-  case mn
-  of "sha256rnds2": 0xCB'u8
-  of "sha256msg1": 0xCC'u8
-  of "sha256msg2": 0xCD'u8
-  else:
-    raise impossibleRelocation("unknown SHA-NI " & mn)
-
-proc encSha38RegReg*(a: var auto, mn: string, dst, src: Register) =
-  encSse38RegReg(a, sha38Opcode(mn), dst, src)
-
-proc encSha38RegMem*(a: var auto, mn: string, dst: Register, mem: MemOp,
-    isX64: bool) =
-  encSse38RegMem(a, sha38Opcode(mn), dst, mem, isX64)
-
 proc encAes38RegReg*(a: var auto, mn: string, dst, src: Register) =
   encSse38RegReg(a, aes38Opcode(mn), dst, src)
 
@@ -1376,6 +1357,39 @@ proc encVexShufbRegMem*(a: var auto, dst, s1: Register, mem: MemOp,
   encVex(a, 0x02'u8, false, (dst.code and 8) != 0, x, b, L, 1'u8,
     s1.code and 0xF'u8)
   a.push(0x00'u8)
+  emitMemModRMSIB(a, mem, dst.code and 7, isX64)
+
+# SHA-NI (x64 only). Plain 0F 38 CB/CC/CD with NO mandatory prefix and
+# NO VEX form: that is exactly what clang emits and what executes
+# (verified byte-for-byte, and behaviorally on real hardware). A 66
+# prefix or a VEX prefix produces bytes the CPU rejects with SIGILL.
+# RNDS2 reads the W+K sums from the implicit XMM0 (hence the
+# disassembled third operand), so the DSL keeps the 2-operand form.
+# --------------------------------------------------------------------------
+
+proc sha38Opcode*(mn: string): uint8 =
+  case mn
+  of "sha256rnds2": 0xCB'u8
+  of "sha256msg1": 0xCC'u8
+  of "sha256msg2": 0xCD'u8
+  else:
+    raise impossibleRelocation("unknown SHA-NI " & mn)
+
+proc encShaRegReg*(a: var auto, mn: string, dst, src: Register) =
+  let t = rexForRM(false, dst, src, MemOp(hasBase: false), false)
+  emitRexIfNeeded(a, t.w, t.r, t.x, t.b, t.force)
+  a.push(0x0F'u8)
+  a.push(0x38'u8)
+  a.push(sha38Opcode(mn))
+  a.push(modrmByte(3, dst.code and 7, src.code and 7))
+
+proc encShaRegMem*(a: var auto, mn: string, dst: Register, mem: MemOp,
+    isX64: bool) =
+  let t = rexForRM(false, dst, Register(code: 0, cls: rcGpr), mem, true)
+  emitRexIfNeeded(a, t.w, t.r, t.x, t.b, t.force)
+  a.push(0x0F'u8)
+  a.push(0x38'u8)
+  a.push(sha38Opcode(mn))
   emitMemModRMSIB(a, mem, dst.code and 7, isX64)
 
 proc encVexShiftRegReg*(a: var auto, mn: string, dst, src: Register,

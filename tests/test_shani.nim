@@ -28,13 +28,15 @@ test "sha-ni encodings":
     sha256msg1 xmm1, [rbx + rcx*8 + 16]
     sha256msg2 xmm0, xmm1
     sha256msg2 xmm0, [rax]
-  check v.finalize() == @[0x66'u8, 0x0F'u8, 0x38'u8, 0xCB'u8, 0xC1'u8,
-    0x66'u8, 0x45'u8, 0x0F'u8, 0x38'u8, 0xCB'u8, 0xC1'u8,
-    0x66'u8, 0x0F'u8, 0x38'u8, 0xCB'u8, 0x00'u8,
-    0x66'u8, 0x0F'u8, 0x38'u8, 0xCC'u8, 0xC1'u8,
-    0x66'u8, 0x0F'u8, 0x38'u8, 0xCC'u8, 0x4C'u8, 0xCB'u8, 0x10'u8,
-    0x66'u8, 0x0F'u8, 0x38'u8, 0xCD'u8, 0xC1'u8,
-    0x66'u8, 0x0F'u8, 0x38'u8, 0xCD'u8, 0x00'u8]
+  # Plain 0F 38 CB/CC/CD (no prefix, no VEX): byte-identical to what
+  # clang emits, and the only form that executes.
+  check v.finalize() == @[0x0F'u8, 0x38'u8, 0xCB'u8, 0xC1'u8,
+    0x45'u8, 0x0F'u8, 0x38'u8, 0xCB'u8, 0xC1'u8,
+    0x0F'u8, 0x38'u8, 0xCB'u8, 0x00'u8,
+    0x0F'u8, 0x38'u8, 0xCC'u8, 0xC1'u8,
+    0x0F'u8, 0x38'u8, 0xCC'u8, 0x4C'u8, 0xCB'u8, 0x10'u8,
+    0x0F'u8, 0x38'u8, 0xCD'u8, 0xC1'u8,
+    0x0F'u8, 0x38'u8, 0xCD'u8, 0x00'u8]
 
 test "sha-ni rejects bad shapes":
   rejects:
@@ -125,6 +127,60 @@ when defined(amd64):
       discard waitpid(pid, status, 0)
       n == 1 and b == '1'
 
+  elif defined(windows):
+    # No fork: catch the fault with a vectored exception handler and
+    # longjmp back to the probe site (one-shot, handler removed after).
+    type
+      CJmpBuf {.importc: "jmp_buf", header: "<setjmp.h>", bycopy.} = object
+      ExcRecord {.importc: "EXCEPTION_RECORD", header: "<windows.h>",
+                   bycopy.} = object
+        code {.importc: "ExceptionCode".}: uint32
+      ExcPointers {.importc: "EXCEPTION_POINTERS", header: "<windows.h>",
+                     bycopy.} = object
+        rec {.importc: "ExceptionRecord".}: ptr ExcRecord
+
+    const
+      EXCEPTION_ACCESS_VIOLATION = 0xC0000005'u32
+      EXCEPTION_ILLEGAL_INSTRUCTION = 0xC000001D'u32
+
+    proc cSetjmp(env: var CJmpBuf): cint
+        {.importc: "setjmp", header: "<setjmp.h>".}
+    proc cLongjmp(env: var CJmpBuf, val: cint)
+        {.importc: "longjmp", header: "<setjmp.h>".}
+    proc addVeh(first: uint32, h: pointer): pointer
+        {.importc: "AddVectoredExceptionHandler", stdcall,
+          dynlib: "kernel32.dll".}
+    proc removeVeh(h: pointer): uint32
+        {.importc: "RemoveVectoredExceptionHandler", stdcall,
+          dynlib: "kernel32.dll".}
+
+    var
+      gProbeEnv: CJmpBuf
+      gProbeArmed: bool
+
+    proc probeHandler(info: ptr ExcPointers): cint {.stdcall.} =
+      if gProbeArmed and info != nil and info.rec != nil and
+          info.rec.code in [EXCEPTION_ILLEGAL_INSTRUCTION,
+                            EXCEPTION_ACCESS_VIOLATION]:
+        gProbeArmed = false
+        cLongjmp(gProbeEnv, 1)
+      0
+
+    proc probeIsolated(): bool =
+      let h = addVeh(1, cast[pointer](probeHandler))
+      if h == nil:
+        return false
+      gProbeArmed = true
+      if cSetjmp(gProbeEnv) == 0:
+        result = probeShaNi()
+      else:
+        result = false
+      gProbeArmed = false
+      discard removeVeh(h)
+
+  else:
+    proc probeIsolated(): bool = true # no isolation: trust CPUID
+
   proc hostHasShaNi(): bool =
     ## CPUID.07H:EBX[29] AND a functional probe in a child process.
     ## DYNASM_NO_SHA_NI=1 forces the skip.
@@ -150,17 +206,15 @@ when defined(amd64):
     buf.destroy()
     if r == 0:
       return false
-    when defined(posix):
-      probeIsolated()
-    else:
-      true
+    probeIsolated()
 
-  proc schedule4(w: array[16, uint32]): array[4, uint32] =
-    ## Scalar w16..w19 (FIPS 180-4 §6.2.2) from w0..w15.
-    for i in 0 ..< 4:
-      let j = 16 + i
-      result[i] = w[j - 16] + sSig0(w[j - 15]) + w[j - 7] +
-        sSig1(w[j - 2])
+  proc schedule4(blk: array[16, uint32]): array[4, uint32] =
+    ## Scalar w16..w19 (FIPS 180-4 §6.2.2) from the w0..w15 block.
+    var w: array[64, uint32]
+    for i in 0 ..< 16: w[i] = blk[i]
+    for j in 16 ..< 64:
+      w[j] = w[j - 16] + sSig0(w[j - 15]) + w[j - 7] + sSig1(w[j - 2])
+    [w[16], w[17], w[18], w[19]]
 
   proc jitSchedule4(w: array[16, uint32]): array[4, uint32] =
     ## One schedule group via MSG1/MSG2: V4 from V0..V3.
@@ -174,12 +228,6 @@ when defined(amd64):
       arch x64
       alias wptr, rdi, rcx
       alias outptr, rsi, rdx
-      global shaniM1
-      u8 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-        0xFF, 0xFF, 0xFF, 0xFF
-      global shaniM2
-      u8 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0, 1, 2, 3
       movdqu xmm0, [wptr]
       movdqu xmm1, [wptr + 16]
       movdqu xmm2, [wptr + 32]
@@ -195,6 +243,13 @@ when defined(amd64):
       sha256msg2 xmm4, xmm3
       movdqu [outptr], xmm4
       ret()
+      # Constant pool after the code (never executed into).
+      global shaniM1
+      u8 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        0xFF, 0xFF, 0xFF, 0xFF
+      global shaniM2
+      u8 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0, 1, 2, 3
     var buf = a.finalize()
     type Fn = proc(a, b: pointer) {.cdecl.}
     cast[Fn](buf.ptrAt(AssemblyOffset(0)))(
