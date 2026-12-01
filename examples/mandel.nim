@@ -46,9 +46,10 @@ proc buildMandel*(): ExecutableBuffer =
       add x16, x14, x15
       cmp x16, 1024
       b.gt fwd("done")
-      # y = ((x*y) >> 7) + cy   (2*x*y scaled)
+      # y = ((x*y) >> 7) + cy   (2*x*y scaled; x*y is signed,
+      # so this must be arithmetic: asr, not lsr)
       mul x16, x9, x10
-      lsr x16, x16, 7
+      asr x16, x16, 7
       add x10, x16, x12
       # x = x2 - y2 + cx
       sub x14, x14, x15
@@ -89,10 +90,11 @@ proc buildMandel*(): ExecutableBuffer =
       add rsi, rdx
       cmp rsi, 1024
       jg fwd("done")
-      # y = ((x*y) >> 7) + cy   (2*x*y scaled)
+      # y = ((x*y) >> 7) + cy   (2*x*y scaled; x*y is signed,
+      # so this must be arithmetic: sar, not shr)
       mov rsi, r10
       imul rsi, r11
-      `shr` rsi, 7
+      `sar` rsi, 7
       add rsi, r9
       # x = x2 - y2 + cx
       sub rax, rdx
@@ -129,12 +131,15 @@ when isMainModule:
   for (cx, cy) in [(-512'i64, 0'i64), (0, 0), (256, 0), (-128, 256)]:
     assert mandel(cx, cy) == mandelRef(cx, cy),
       "mismatch at " & $cx & "," & $cy
-  # tiny ascii render of the set
+  # tiny ascii render of the set; doubles as a full-grid
+  # differential (a 4-point check once missed a shr-vs-sar bug that
+  # only shows away from the axes).
   for py in 0..<12:
     var line = ""
     for px in 0..<32:
       let cx = -512 + px * 32
       let cy = -256 + py * 42
+      doAssert mandel(cx, cy) == mandelRef(cx, cy)
       line.add(if mandel(cx, cy) == MaxIter: '#' else: '.')
     echo line
   let iters = benchIters(200_000)
