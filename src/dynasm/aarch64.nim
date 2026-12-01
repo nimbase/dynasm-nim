@@ -294,6 +294,11 @@ proc a64VecRR*(a: var auto, base: uint32, rd, rn: Register,
   if is128: w = w or (1'u32 shl 30)
   emitWord(a, w)
 
+proc a64CryptoRRR*(a: var auto, base: uint32, rd, rn, rm: Register) =
+  ## Crypto 3-reg (pmull/pmull2): bit 30 is opcode, never touched.
+  emitWord(a, base or rcode(rd) or (rcode(rn) shl 5) or
+    (rcode(rm) shl 16))
+
 proc a64VecShImm*(a: var auto, base: uint32, rd, rn: Register,
     shift: int64, esizeBits: int64, is128: bool, isRight: bool) =
   ## AdvSIMD shift by immediate (shl / ushr). immh:immb at [22:16]:

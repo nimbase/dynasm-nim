@@ -22,6 +22,7 @@ type
     asVeH   ## vector reg with halfword elements: vN.h4/h8
     asVeS   ## vector reg with single elements: vN.s2/s4
     asVeD   ## vector reg with double elements: vN.d1/d2
+    asVeQ   ## vector poly-block: vN.q1 (pmull dest)
     asImm   ## immediate: int literal or Nim expression
     asFImm  ## float immediate: float literal (fmov)
     asFZero ## fcmp #0.0 marker (float literal 0.0)
@@ -51,6 +52,7 @@ type
     fBfmI     ## lsl/lsr/asr imm aliases
     fVecShImm ## AdvSIMD shift by imm: Rd, Rn, #shift (size via vElem)
     fVecExt   ## EXT: Rd, Rn, Rm, #pos (byte index at 11, Q bit)
+    fCryptoRRR ## crypto 3-reg (pmull): R(0), R(5), R(16), Q untouched
     fMemU     ## unsigned-offset ldr/str: Uscaled(10,12,s)
     fMemU0    ## byte lane ldrb/strb: Ubits(10,12), unscaled
     fMem9     ## pre/post-index ldr/str: Sbits(12,9)
@@ -68,6 +70,7 @@ type
     fFmovI    ## fmov S/D, #imm: Special FLOAT_IMMEDIATE at 13
     fFcmp0    ## fcmp/fcmpe with #0.0: Rn only
     fVecRRR   ## vector ALU: RRR + Q bit
+    fVecRR    ## vector 2-operand (rev64): R(0), R(5) + Q bit
     fVecMovi     ## movi Vn.4S/2S/H/B, #imm8 (, lsl)
     fVecMoviD    ## movi Dn/2D, #stretched
     fDupG     ## dup Vn.<arr>, Rn/Wn: R(0), R(5), Q bit
@@ -705,6 +708,36 @@ proc a64Entries*(mn: string): seq[A64Entry] =
     @[
       (0x2E000000'u32, [asVeB, asVeB, asVeB, asImm, asNone], fVecExt, -1),
     ]
+  of "pmull":
+    # Carryless multiply, low halves: Vd.1q = Vn.1d * Vm.1d.
+    # Bit 30 is part of the opcode (0 = low), NOT the Q bit, so the
+    # form never touches it; dest is always the full 128-bit block.
+    # e.g. pmull v0.1q,v1.1d,v2.1d = 0x0EE2E020.
+    @[
+      (0x0EE0E000'u32, [asVeQ, asVeD, asVeD, asNone, asNone], fCryptoRRR, -1),
+    ]
+  of "pmull2":
+    # Carryless multiply, high halves: Vd.1q = Vn.2d[1] * Vm.2d[1].
+    # e.g. pmull2 v0.1q,v1.2d,v2.2d = 0x4EE2E020.
+    @[
+      (0x4EE0E000'u32, [asVeQ, asVeD, asVeD, asNone, asNone], fCryptoRRR, -1),
+    ]
+  of "rev64":
+    # Reverse byte order within each 64-bit lane (GHASH bswap half).
+    # Per-size bases like the integer ALU; Q picks 8b vs 16b.
+    # e.g. rev64 v0.16b,v1.16b = 0x4E200820.
+    @[
+      (0x0E200800'u32, [asVeB, asVeB, asNone, asNone, asNone], fVecRR, -1),
+      (0x0E600800'u32, [asVeH, asVeH, asNone, asNone, asNone], fVecRR, -1),
+      (0x0EA00800'u32, [asVeS, asVeS, asNone, asNone, asNone], fVecRR, -1),
+    ]
+  of "trn1":
+    # Transpose low halves: Vd = Vn.lo : Vm.lo (GHASH unpacklo).
+    # Q picks the width; GHASH uses .2d.
+    # e.g. trn1 v0.2d,v1.2d,v2.2d = 0x4EC22820.
+    @[
+      (0x0EC02800'u32, [asVeD, asVeD, asVeD, asNone, asNone], fVecRRR, -1),
+    ]
   of "nop":
     @[
       (0xD503201F'u32, [asNone, asNone, asNone, asNone, asNone], fMisc, -1),
@@ -720,7 +753,7 @@ proc a64Entries*(mn: string): seq[A64Entry] =
   else:
     @[]
 
-proc a64Mnemonics*(): array[74, string] =
+proc a64Mnemonics*(): array[78, string] =
   ["mov", "mov.inverted", "mov.logical", "movz", "movn", "movk",
     "add", "adds", "sub", "subs", "cmp", "cmn",
     "and", "orr", "eor", "ands", "tst", "mvn", "neg",
@@ -731,4 +764,5 @@ proc a64Mnemonics*(): array[74, string] =
     "adr", "adrp", "nop", "hlt", "svc", "fmov", "fadd", "fsub",
     "fmul", "fdiv", "fmax", "fmin", "fneg", "fabs", "fsqrt",
     "fcmp", "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
-    "dup", "movi", "shl", "ushr", "ext", "bic"]
+    "dup", "movi", "shl", "ushr", "ext", "pmull", "pmull2", "rev64",
+    "trn1", "bic"]

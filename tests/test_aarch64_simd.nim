@@ -231,6 +231,59 @@ test "aarch64 ext":
   check word(code, 16) == 0x6E027820'u32
   check word(code, 20) == 0xD65F03C0'u32
 
+test "aarch64 pmull/pmull2":
+  # Goldens from llvm-mc -triple=aarch64 -mattr=+crypto. Bit 30 is
+  # opcode (0 = low halves, 1 = high), never the Q bit.
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    pmull v0.q1, v1.d1, v2.d1
+    pmull v3.q1, v4.d1, v5.d1
+    pmull2 v0.q1, v1.d2, v2.d2
+    pmull2 v3.q1, v4.d2, v5.d2
+    ret()
+  let code = ops.finalize()
+  check code.len == 5 * 4
+  check word(code, 0) == 0x0EE2E020'u32
+  check word(code, 4) == 0x0EE5E083'u32
+  check word(code, 8) == 0x4EE2E020'u32
+  check word(code, 12) == 0x4EE5E083'u32
+  check word(code, 16) == 0xD65F03C0'u32
+
+test "aarch64 rev64":
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    rev64 v0.b16, v1.b16
+    rev64 v0.b8, v1.b8
+    rev64 v0.h8, v1.h8
+    rev64 v0.s4, v1.s4
+    rev64 v5.b16, v7.b16
+    rev64 v2.h8, v3.h8
+    ret()
+  let code = ops.finalize()
+  check code.len == 7 * 4
+  check word(code, 0) == 0x4E200820'u32
+  check word(code, 4) == 0x0E200820'u32
+  check word(code, 8) == 0x4E600820'u32
+  check word(code, 12) == 0x4EA00820'u32
+  check word(code, 16) == 0x4E2008E5'u32
+  check word(code, 20) == 0x4E600862'u32
+  check word(code, 24) == 0xD65F03C0'u32
+
+test "aarch64 trn1":
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    trn1 v0.d2, v1.d2, v2.d2
+    trn1 v3.d2, v4.d2, v5.d2
+    ret()
+  let code = ops.finalize()
+  check code.len == 3 * 4
+  check word(code, 0) == 0x4EC22820'u32
+  check word(code, 4) == 0x4EC52883'u32
+  check word(code, 8) == 0xD65F03C0'u32
+
 test "aarch64 SIMD loads and stores":
   var ops = initVecAssembler(0)
   dynasm ops:
@@ -324,4 +377,60 @@ when defined(arm64) or defined(aarch64):
     var w = [0'u32, 0, 0, 0]
     for i in 0..3: w[(i + 3) mod 4] = rotl32(x[i], 7)
     check z == w
+    buf.destroy()
+
+  test "aarch64 JIT pmull/rev64/trn1 execute correctly":
+    # pmull/pmull2 Karatsuba halves vs a scalar carryless multiply;
+    # rev64 byte reversal and trn1 low-half join vs byte oracles.
+    proc buildCrypto(): ExecutableBuffer =
+      var a = newAssembler(akAarch64)
+      dynasm a:
+        arch aarch64
+        ldr q0, [x0]
+        ldr q1, [x1]
+        pmull v2.q1, v0.d1, v1.d1
+        pmull2 v3.q1, v0.d2, v1.d2
+        rev64 v4.b16, v0.b16
+        trn1 v5.d2, v0.d2, v1.d2
+        str q2, [x2]
+        str q3, [x3]
+        str q4, [x4]
+        str q5, [x5]
+        ret()
+      a.finalize()
+    func clmul(a, b: uint64): array[2, uint64] =
+      var lo, hi: uint64
+      for i in 0 ..< 64:
+        if ((b shr i) and 1) != 0:
+          if i == 0:
+            lo = lo xor a
+          else:
+            lo = lo xor (a shl i)
+            hi = hi xor (a shr (64 - i))
+      [lo, hi]
+    func rev64b(x: array[16, byte]): array[16, byte] =
+      for lane in 0 ..< 2:
+        for i in 0 ..< 8:
+          result[lane * 8 + i] = x[lane * 8 + (7 - i)]
+    var buf = buildCrypto()
+    let f = cast[proc(a, b, p0, p1, p4, p5: pointer) {.cdecl.}](
+      buf.ptrAt(AssemblyOffset(0)))
+    var x = [0x0123456789ABCDEF'u64, 0xFEDCBA9876543210'u64]
+    var y = [0x0F0F0F0F0F0F0F0F'u64, 0xF0F0F0F0F0F0F0F0'u64]
+    var lo, hi, r4: array[2, uint64]
+    var t5: array[2, uint64]
+    f(addr x[0], addr y[0], addr lo[0], addr hi[0],
+      addr r4[0], addr t5[0])
+    check [lo[0], lo[1]] == clmul(x[0], y[0])
+    check [hi[0], hi[1]] == clmul(x[1], y[1])
+    var xb, yb: array[16, byte]
+    copyMem(addr xb[0], addr x[0], 16)
+    copyMem(addr yb[0], addr y[0], 16)
+    var r4b: array[16, byte]
+    copyMem(addr r4b[0], addr r4[0], 16)
+    check r4b == rev64b(xb)
+    var t5b: array[16, byte]
+    copyMem(addr t5b[0], addr t5[0], 16)
+    check t5b[0 ..< 8] == xb[0 ..< 8]
+    check t5b[8 ..< 16] == yb[0 ..< 8]
     buf.destroy()

@@ -89,6 +89,7 @@ proc a64Arrangement(suffix: string): tuple[shape: A64Shape, size: int,
   of "s4": (asVeS, 4, true)
   of "d1": (asVeD, 8, false)
   of "d2": (asVeD, 8, true)
+  of "q1": (asVeQ, 16, true)
   else: (asVeB, 0, false)
 
 proc a64IsBareV*(name: string): bool =
@@ -336,7 +337,7 @@ proc a64Classify(mn: string, node: NimNode,
         node[1].strVal.toLowerAscii)
       if size == 0:
         error("dynasm: bad vector arrangement '" & node[1].strVal &
-          "'; use b8/b16, h4/h8, s2/s4 or d1/d2", node[1])
+          "'; use b8/b16, h4/h8, s2/s4, d1/d2 or q1", node[1])
       let codeLit = newLit(parseInt(base[1..^1]))
       let regNode = quote do:
         Register(code: uint8(`codeLit`), cls: rcGpr)
@@ -412,6 +413,7 @@ proc a64ShapeName(s: A64Shape): string =
   of asVeH: "Vh"
   of asVeS: "Vs"
   of asVeD: "Vd"
+  of asVeQ: "Vq"
   of asImm: "imm"
   of asFImm: "fimm"
   of asFZero: "0.0"
@@ -737,6 +739,26 @@ proc a64CheckVecSame(mn: string, a, b, c: A64Arg, stmt: NimNode) =
       "' vector operands need the same arrangement, e.g. v0.s4, " &
       "v1.s4, v2.s4", stmt)
 
+proc a64CheckVecPair(mn: string, a, b: A64Arg, stmt: NimNode) =
+  ## Two-operand vector forms (rev64): same arrangement required.
+  if a.vElem != b.vElem or a.vIs128 != b.vIs128 or
+      a.shape != b.shape:
+    error("dynasm: '" & mn &
+      "' vector operands need the same arrangement, e.g. v0.b16, " &
+      "v1.b16", stmt)
+
+proc a64CheckCrypto(mn: string, d, s1, s2: A64Arg, stmt: NimNode) =
+  ## pmull/pmull2: q1 dest, d-lane sources (d1 = low, d2 = high).
+  if d.shape != asVeQ:
+    error("dynasm: '" & mn &
+      "' destination must be a .q1 block, e.g. v0.q1", stmt)
+  let wantHigh = mn == "pmull2"
+  for s in [s1, s2]:
+    if s.shape != asVeD or s.vElem != 8 or s.vIs128 != wantHigh:
+      error("dynasm: '" & mn &
+        "' sources must be " & (if wantHigh: ".d2" else: ".d1") &
+        " lanes, e.g. " & (if wantHigh: "v1.2d" else: "v1.1d"), s.node)
+
 proc a64CondBitsOf*(name: string): int =
   for i, n in a64CondNames:
     if n == name: return a64CondBits[i]
@@ -990,6 +1012,16 @@ proc a64Emit*(mn: string, entry: A64Entry, args: seq[NimNode],
     let qLit = newLit(argInfo[0].vIs128)
     return quote do: a64VecRRR(`o`, `baseLit`, `d`, `s1`, `s2`,
       `qLit`)
+  of fVecRR:
+    let (d, s) = (vecReg(argInfo[0]), vecReg(argInfo[1]))
+    a64CheckVecPair(mn, argInfo[0], argInfo[1], stmt)
+    let qLit = newLit(argInfo[0].vIs128)
+    return quote do: a64VecRR(`o`, `baseLit`, `d`, `s`, `qLit`)
+  of fCryptoRRR:
+    let (d, s1, s2) = (vecReg(argInfo[0]), vecReg(argInfo[1]),
+      vecReg(argInfo[2]))
+    a64CheckCrypto(mn, argInfo[0], argInfo[1], argInfo[2], stmt)
+    return quote do: a64CryptoRRR(`o`, `baseLit`, `d`, `s1`, `s2`)
   of fVecMovi:
     let d = vecReg(argInfo[0])
     a64CheckMoviImm(mn, args[1], stmt)
