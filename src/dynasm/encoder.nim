@@ -1134,6 +1134,26 @@ proc aes38Opcode*(mn: string): uint8 =
   else:
     raise impossibleRelocation("unknown AES-NI " & mn)
 
+# --------------------------------------------------------------------------
+# SHA-NI (x64 only, no VEX/AVX forms). Same 66 0F 38 /r shape as AES-NI:
+# CB = RNDS2 (2 rounds, implicit XMM0 carries W+K), CC = MSG1, CD = MSG2.
+# --------------------------------------------------------------------------
+
+proc sha38Opcode*(mn: string): uint8 =
+  case mn
+  of "sha256rnds2": 0xCB'u8
+  of "sha256msg1": 0xCC'u8
+  of "sha256msg2": 0xCD'u8
+  else:
+    raise impossibleRelocation("unknown SHA-NI " & mn)
+
+proc encSha38RegReg*(a: var auto, mn: string, dst, src: Register) =
+  encSse38RegReg(a, sha38Opcode(mn), dst, src)
+
+proc encSha38RegMem*(a: var auto, mn: string, dst: Register, mem: MemOp,
+    isX64: bool) =
+  encSse38RegMem(a, sha38Opcode(mn), dst, mem, isX64)
+
 proc encAes38RegReg*(a: var auto, mn: string, dst, src: Register) =
   encSse38RegReg(a, aes38Opcode(mn), dst, src)
 

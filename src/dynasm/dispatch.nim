@@ -461,6 +461,23 @@ proc dynasmAes*(a: var auto, mn: string, dst, src: Operand,
   else:
     raise impossibleRelocation("unsupported " & mn & " operands")
 
+# --------------------------------------------------------------------------
+# SHA-NI. Same shape as the AES-NI 2-operand forms: dst is always xmm,
+# src is xmm or m128. RNDS2 additionally reads the W+K sums from the
+# implicit XMM0 (low two dwords), set up by the caller.
+# --------------------------------------------------------------------------
+
+proc dynasmSha*(a: var auto, mn: string, dst, src: Operand,
+    isX64: bool) =
+  if dst.kind != okReg:
+    raise impossibleRelocation(mn & " needs xmm dst")
+  if src.kind == okReg:
+    encSha38RegReg(a, mn, dst.reg, src.reg)
+  elif src.kind == okMem:
+    encSha38RegMem(a, mn, dst.reg, src.mem, isX64)
+  else:
+    raise impossibleRelocation("unsupported " & mn & " operands")
+
 proc dynasmAesKeyGen*(a: var auto, dst, src: Operand, imm: int64,
     isX64: bool) =
   if imm < 0 or imm > 255:

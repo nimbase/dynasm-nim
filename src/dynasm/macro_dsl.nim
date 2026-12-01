@@ -446,6 +446,10 @@ const aesMnemonics = ["aesenc", "aesenclast", "aesdec", "aesdeclast",
 const aesKeyGenMnemonic = "aeskeygenassist"
 const aesIntMnemonics = ["pxor", "movdqa", "movdqu"]
 
+# SHA-NI (x64 only, no VEX forms). Same 2-operand xmm/xmm-or-m128 shape
+# as the AES-NI round instructions, so they share validators/dispatch.
+const shaMnemonics = ["sha256rnds2", "sha256msg1", "sha256msg2"]
+
 # GHASH SSE set (PCLMULQDQ era, legacy prefixes only). Split by operand
 # shape: two-operand vector forms, imm8-carrying forms, and the imm8
 # group shifts (xmm dst only — no mem form exists).
@@ -530,6 +534,8 @@ proc isDynasmWord(mn: string): bool =
     return true
   if mn in aesMnemonics or mn == aesKeyGenMnemonic or
       mn in aesIntMnemonics:
+    return true
+  if mn in shaMnemonics:
     return true
   if mn in ghashVecMnemonics or mn in ghashImmMnemonics or
       mn in ghashShiftMnemonics:
@@ -619,6 +625,10 @@ proc suggestWord(mn: string): string =
     if d > 0 and d <= thresh:
       cands.add((d, w))
   for w in aesMnemonics:
+    let d = editDistance(mn, w)
+    if d > 0 and d <= thresh:
+      cands.add((d, w))
+  for w in shaMnemonics:
     let d = editDistance(mn, w)
     if d > 0 and d <= thresh:
       cands.add((d, w))
@@ -2238,7 +2248,8 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
             mn in jccMnemonics or mn in setccMnemonics or
             mn in cmovccMnemonics or mn in sseMnemonics or
             mn in aesMnemonics or mn == aesKeyGenMnemonic or
-            mn in aesIntMnemonics or mn in ghashVecMnemonics or
+            mn in aesIntMnemonics or mn in shaMnemonics or
+            mn in ghashVecMnemonics or
             mn in ghashImmMnemonics or mn in ghashShiftMnemonics or
             mn in chachaVecMnemonics or mn in chachaShiftMnemonics or
             mn in polyVecMnemonics or
@@ -2573,6 +2584,16 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
       let s = opAst(1)
       let mnLit = newLit(mn)
       result.add(quote do: dynasmAes(`o`, `mnLit`, `d`, `s`, `isX64Lit`))
+      continue
+    elif mn in shaMnemonics:
+      if args.len != 2:
+        error(mn & " needs 2 args: dst, src", stmt)
+      validateSseCommon(mn, args, aliases, curIsX64, stmt)
+      validateAes(mn, args, aliases, stmt)
+      let d = opAst(0)
+      let s = opAst(1)
+      let mnLit = newLit(mn)
+      result.add(quote do: dynasmSha(`o`, `mnLit`, `d`, `s`, `isX64Lit`))
       continue
     elif mn == aesKeyGenMnemonic:
       if args.len != 3:
