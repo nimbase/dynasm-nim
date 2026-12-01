@@ -55,9 +55,81 @@ test "sha-ni rejects bad shapes":
       ret()
 
 when defined(amd64):
+  func rotr32(x: uint32, n: int): uint32 {.inline.} =
+    (x shr n) or (x shl (32 - n))
+
+  func sSig0(x: uint32): uint32 {.inline.} =
+    rotr32(x, 7) xor rotr32(x, 18) xor (x shr 3)
+
+  func sSig1(x: uint32): uint32 {.inline.} =
+    rotr32(x, 17) xor rotr32(x, 19) xor (x shr 10)
+
+  proc probeShaNi(): bool =
+    ## Executes one `sha256msg1` and checks the result. Faults on hosts
+    ## that advertise SHA-NI but cannot execute it, so it must run in an
+    ## isolated process (see `hostHasShaNi`).
+    var aa: array[4, uint32] = [1'u32, 2'u32, 3'u32, 4'u32]
+    var bb: array[4, uint32] = [0'u32, 0'u32, 0'u32, 5'u32]
+    var oo: array[4, uint32]
+    var a = newAssembler(akX64)
+    dynasm a:
+      arch x64
+      alias aptr, rdi, rcx
+      alias bptr, rsi, rdx
+      alias outptr, rdx, r8
+      movdqu xmm0, [aptr]
+      movdqu xmm1, [bptr]
+      sha256msg1 xmm0, xmm1
+      movdqu [outptr], xmm0
+      ret()
+    var buf = a.finalize()
+    type Fn = proc(a, b, o: pointer) {.cdecl.}
+    cast[Fn](buf.ptrAt(AssemblyOffset(0)))(
+      addr aa[0], addr bb[0], addr oo[0])
+    buf.destroy()
+    oo[0] == aa[0] + sSig0(aa[1]) and
+      oo[1] == aa[1] + sSig0(aa[2]) and
+      oo[2] == aa[2] + sSig0(aa[3]) and
+      oo[3] == aa[3] + sSig0(bb[0])
+
+  when defined(posix):
+    import std/posix
+
+    proc posixExit(code: cint) {.importc: "_exit", header: "<unistd.h>".}
+
+    proc probeIsolated(): bool =
+      ## Fork a child for the probe: a SIGILL there means the instruction
+      ## is unusable in this environment (some VM fleets advertise SHA-NI
+      ## via CPUID but fault on it; GitHub's ubuntu-latest pool also
+      ## misexecutes MULX). The child reports one byte.
+      var fds: array[2, cint]
+      if pipe(fds) != 0:
+        return false
+      let pid = fork()
+      if pid < 0:
+        discard close(fds[0])
+        discard close(fds[1])
+        return false
+      if pid == 0:
+        discard close(fds[0])
+        discard signal(SIGILL, SIG_DFL)
+        discard signal(SIGSEGV, SIG_DFL)
+        var b = if probeShaNi(): '1' else: '0'
+        discard write(fds[1], addr b, 1)
+        posixExit(0)
+      discard close(fds[1])
+      var b = '0'
+      let n = read(fds[0], addr b, 1)
+      discard close(fds[0])
+      var status: cint
+      discard waitpid(pid, status, 0)
+      n == 1 and b == '1'
+
   proc hostHasShaNi(): bool =
-    ## Runtime cpuid.07H:EBX[29]; arch gating alone is not enough
-    ## since SHA-NI is not guaranteed on amd64.
+    ## CPUID.07H:EBX[29] AND a functional probe in a child process.
+    ## DYNASM_NO_SHA_NI=1 forces the skip.
+    if getEnv("DYNASM_NO_SHA_NI") == "1":
+      return false
     var a = newAssembler(akX64)
     dynasm a:
       arch x64
@@ -76,16 +148,12 @@ when defined(amd64):
     let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
     let r = f()
     buf.destroy()
-    r != 0
-
-  func rotr32(x: uint32, n: int): uint32 {.inline.} =
-    (x shr n) or (x shl (32 - n))
-
-  func sSig0(x: uint32): uint32 {.inline.} =
-    rotr32(x, 7) xor rotr32(x, 18) xor (x shr 3)
-
-  func sSig1(x: uint32): uint32 {.inline.} =
-    rotr32(x, 17) xor rotr32(x, 19) xor (x shr 10)
+    if r == 0:
+      return false
+    when defined(posix):
+      probeIsolated()
+    else:
+      true
 
   proc schedule4(w: array[16, uint32]): array[4, uint32] =
     ## Scalar w16..w19 (FIPS 180-4 §6.2.2) from w0..w15.
