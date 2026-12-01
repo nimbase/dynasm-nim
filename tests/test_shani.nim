@@ -143,9 +143,15 @@ when defined(amd64):
       EXCEPTION_ACCESS_VIOLATION = 0xC0000005'u32
       EXCEPTION_ILLEGAL_INSTRUCTION = 0xC000001D'u32
 
-    proc cSetjmp(env: var CJmpBuf): cint
+    # NOTE: the env params are `pointer`, not `var CJmpBuf`: C's
+    # jmp_buf is itself an array type, so `&buf` is a pointer-to-array
+    # (MinGW: `_JBTYPE(*)[16]`), which newer gcc rejects against the
+    # decayed `_JBTYPE*` parameter. `void*` converts implicitly and
+    # carries the same address value, so the generated call is
+    # identical but typechecks everywhere.
+    proc cSetjmp(env: pointer): cint
         {.importc: "setjmp", header: "<setjmp.h>".}
-    proc cLongjmp(env: var CJmpBuf, val: cint)
+    proc cLongjmp(env: pointer, val: cint)
         {.importc: "longjmp", header: "<setjmp.h>".}
     proc addVeh(first: uint32, h: pointer): pointer
         {.importc: "AddVectoredExceptionHandler", stdcall,
@@ -163,7 +169,7 @@ when defined(amd64):
           info.rec.code in [EXCEPTION_ILLEGAL_INSTRUCTION,
                             EXCEPTION_ACCESS_VIOLATION]:
         gProbeArmed = false
-        cLongjmp(gProbeEnv, 1)
+        cLongjmp(addr gProbeEnv, 1)
       0
 
     proc probeIsolated(): bool =
@@ -171,7 +177,7 @@ when defined(amd64):
       if h == nil:
         return false
       gProbeArmed = true
-      if cSetjmp(gProbeEnv) == 0:
+      if cSetjmp(addr gProbeEnv) == 0:
         result = probeShaNi()
       else:
         result = false
