@@ -294,6 +294,39 @@ proc a64VecRR*(a: var auto, base: uint32, rd, rn: Register,
   if is128: w = w or (1'u32 shl 30)
   emitWord(a, w)
 
+proc a64VecShImm*(a: var auto, base: uint32, rd, rn: Register,
+    shift: int64, esizeBits: int64, is128: bool, isRight: bool) =
+  ## AdvSIMD shift by immediate (shl / ushr). immh:immb at [22:16]:
+  ## SHL imm = esize + shift (shift 0..esize-1),
+  ## USHR imm = 2*esize - shift (shift 1..esize).
+  if esizeBits != 8 and esizeBits != 16 and esizeBits != 32 and
+      esizeBits != 64:
+    raise badImm("bad element size for vector shift")
+  if isRight:
+    if shift < 1 or shift > esizeBits:
+      raise badImm("ushr shift out of range 1-esize")
+  else:
+    if shift < 0 or shift >= esizeBits:
+      raise badImm("shl shift out of range 0-esize-1")
+  let imm = if isRight: 2 * esizeBits - shift
+            else: esizeBits + shift
+  var w = base or rcode(rd) or (rcode(rn) shl 5) or
+    ((uint32(imm) and 0x7F'u32) shl 16)
+  if is128: w = w or (1'u32 shl 30)
+  emitWord(a, w)
+
+proc a64VecExt*(a: var auto, base: uint32, rd, rn, rm: Register,
+    pos: int64, is128: bool) =
+  ## EXT byte extract: pos is the byte index at [14:11].
+  ## 8b allows 0..7, 16b allows 0..15.
+  let top: int64 = if is128: 15 else: 7
+  if pos < 0 or pos > top:
+    raise badImm("ext position out of range 0-" & $top)
+  var w = base or rcode(rd) or (rcode(rn) shl 5) or
+    (rcode(rm) shl 16) or ((uint32(pos) and 0xF'u32) shl 11)
+  if is128: w = w or (1'u32 shl 30)
+  emitWord(a, w)
+
 proc a64Movi*(a: var auto, base: uint32, rd: Register, imm: uint64,
     shift: int64, isH: bool, is128: bool) =
   ## movi Vn.4S/2S/H, #imm8 (, lsl): imm split over [9:5]+[18:16],

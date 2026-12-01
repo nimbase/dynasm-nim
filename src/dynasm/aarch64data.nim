@@ -49,6 +49,8 @@ type
     fMovLogic ## mov.logical: ORR bitmask pattern
     fMovWide  ## movz/movn/movk: Ubits(5,16) + hw
     fBfmI     ## lsl/lsr/asr imm aliases
+    fVecShImm ## AdvSIMD shift by imm: Rd, Rn, #shift (size via vElem)
+    fVecExt   ## EXT: Rd, Rn, Rm, #pos (byte index at 11, Q bit)
     fMemU     ## unsigned-offset ldr/str: Uscaled(10,12,s)
     fMemU0    ## byte lane ldrb/strb: Ubits(10,12), unscaled
     fMem9     ## pre/post-index ldr/str: Sbits(12,9)
@@ -675,6 +677,34 @@ proc a64Entries*(mn: string): seq[A64Entry] =
       (0x0F00E400'u32, [asVeB, asImm, asNone, asNone, asNone], fVecMovi, -1),
       (0x2F00E400'u32, [asVeD, asImm, asNone, asNone, asNone], fVecMoviD, -1),
     ]
+  of "shl":
+    # AdvSIMD shift left by immediate. One base for all element sizes
+    # (size rides in the immh:immb field, computed by the encoder from
+    # vElem); Q bit set from the arrangement. Bases pinned against
+    # llvm-mc (e.g. shl v0.4s,v1.4s,#16 = 0x4F305420).
+    @[
+      (0x0F005400'u32, [asVeB, asVeB, asImm, asNone, asNone], fVecShImm, -1),
+      (0x0F005400'u32, [asVeH, asVeH, asImm, asNone, asNone], fVecShImm, -1),
+      (0x0F005400'u32, [asVeS, asVeS, asImm, asNone, asNone], fVecShImm, -1),
+      (0x0F005400'u32, [asVeD, asVeD, asImm, asNone, asNone], fVecShImm, -1),
+    ]
+  of "ushr":
+    # AdvSIMD unsigned shift right by immediate (logical; the ChaCha
+    # rotr half alongside shl). Same shared-base shape as shl
+    # (e.g. ushr v0.4s,v1.4s,#16 = 0x6F300420).
+    @[
+      (0x2F000400'u32, [asVeB, asVeB, asImm, asNone, asNone], fVecShImm, -1),
+      (0x2F000400'u32, [asVeH, asVeH, asImm, asNone, asNone], fVecShImm, -1),
+      (0x2F000400'u32, [asVeS, asVeS, asImm, asNone, asNone], fVecShImm, -1),
+      (0x2F000400'u32, [asVeD, asVeD, asImm, asNone, asNone], fVecShImm, -1),
+    ]
+  of "ext":
+    # EXT: byte extract for lane shuffles (ChaCha diagonal: vextq_u32).
+    # All three regs share the byte arrangement; Q picks 8b vs 16b.
+    # e.g. ext v0.16b,v1.16b,v2.16b,#4 = 0x6E022020.
+    @[
+      (0x2E000000'u32, [asVeB, asVeB, asVeB, asImm, asNone], fVecExt, -1),
+    ]
   of "nop":
     @[
       (0xD503201F'u32, [asNone, asNone, asNone, asNone, asNone], fMisc, -1),
@@ -690,7 +720,7 @@ proc a64Entries*(mn: string): seq[A64Entry] =
   else:
     @[]
 
-proc a64Mnemonics*(): array[71, string] =
+proc a64Mnemonics*(): array[74, string] =
   ["mov", "mov.inverted", "mov.logical", "movz", "movn", "movk",
     "add", "adds", "sub", "subs", "cmp", "cmn",
     "and", "orr", "eor", "ands", "tst", "mvn", "neg",
@@ -701,4 +731,4 @@ proc a64Mnemonics*(): array[71, string] =
     "adr", "adrp", "nop", "hlt", "svc", "fmov", "fadd", "fsub",
     "fmul", "fdiv", "fmax", "fmin", "fneg", "fabs", "fsqrt",
     "fcmp", "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
-    "dup", "movi", "bic"]
+    "dup", "movi", "shl", "ushr", "ext", "bic"]

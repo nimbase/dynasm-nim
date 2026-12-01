@@ -511,10 +511,11 @@ const a64InstrWords = ["mov", "mov.inverted", "mov.logical", "movz",
   "tbnz", "adr", "adrp", "nop", "hlt", "svc", "fmov", "fadd",
   "fsub", "fmul", "fdiv", "fmax", "fmin", "fneg", "fabs", "fsqrt",
   "fcmp", "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
-  "dup", "movi", "bic", "cset"]
+  "dup", "movi", "shl", "ushr", "ext", "bic", "cset"]
 
 # AArch64-only words (unknown to x86): used for "needs arch aarch64"
-# diagnostics in x64/x86 blocks.
+# diagnostics in x64/x86 blocks. Dual mnemonics (valid x86 too, like
+# add/sub/and/shl) stay out: they resolve per-arch block instead.
 const a64OnlyWords = ["mov.inverted", "mov.logical", "movz", "movn",
   "movk", "adds", "subs", "cmn", "orr", "eor", "ands", "tst", "mvn",
   "lsl", "lsr", "asr", "madd", "msub", "sdiv", "udiv", "ldr", "str",
@@ -523,7 +524,7 @@ const a64OnlyWords = ["mov.inverted", "mov.logical", "movz", "movn",
   "tbz",   "tbnz", "adr", "adrp", "svc", "fmov", "fadd", "fsub",
   "fmul", "fdiv", "fmax", "fmin", "fneg", "fabs", "fsqrt", "fcmp",
   "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "dup",
-  "movi", "bic", "cset"]
+  "movi", "ushr", "ext", "bic", "cset"]
 
 # Statement heads that are Nim, not assembly (Command/Call form only;
 # `let`/`if`/`for`/etc. have their own node kinds and pass through).

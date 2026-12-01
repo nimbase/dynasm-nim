@@ -371,6 +371,41 @@ test "aarch64 SIMD/FP shapes are validated":
   rejects:
     dynasm ops:
       arch aarch64
+      `shl` v0.s4, v1.s4, 32
+  rejects:
+    dynasm ops:
+      arch aarch64
+      ushr v0.s4, v1.s4, 0
+  rejects:
+    dynasm ops:
+      arch aarch64
+      ushr v0.s4, v1.s4, 33
+  rejects:
+    dynasm ops:
+      arch aarch64
+      `shl` v0.s4, v1.d2, 8
+  rejects:
+    dynasm ops:
+      arch aarch64
+      ext v0.s4, v1.s4, v2.s4, 4
+  rejects:
+    dynasm ops:
+      arch aarch64
+      ext v0.b16, v1.b16, v2.b16, 16
+  rejects:
+    dynasm ops:
+      arch aarch64
+      ext v0.b8, v1.b8, v2.b8, 8
+  accepts:
+    dynasm ops:
+      arch aarch64
+      `shl` v0.s4, v1.s4, 7
+      ushr v2.s4, v3.s4, 25
+      ext v1.b16, v1.b16, v1.b16, 4
+      ret()
+  rejects:
+    dynasm ops:
+      arch aarch64
       `and` v0.s4, v1.s4, v2.s4
   rejects:
     dynasm ops:

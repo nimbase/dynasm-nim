@@ -173,6 +173,64 @@ test "aarch64 vector FP ALU":
   check word(code, 24) == 0x4EA2F420'u32
   check word(code, 28) == 0xD65F03C0'u32
 
+test "aarch64 vector shifts (shl/ushr)":
+  # Goldens from llvm-mc --show-encoding (aarch64). shl is a Nim
+  # keyword, hence backticks inside dynasm blocks.
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    `shl` v0.b16, v1.b16, 3
+    `shl` v0.h8, v1.h8, 8
+    `shl` v0.s4, v1.s4, 16
+    `shl` v0.s4, v1.s4, 0
+    `shl` v0.s4, v1.s4, 31
+    `shl` v0.s2, v1.s2, 16
+    `shl` v0.d2, v1.d2, 40
+    ushr v0.b16, v1.b16, 3
+    ushr v0.h8, v1.h8, 8
+    ushr v0.s4, v1.s4, 16
+    ushr v0.s4, v1.s4, 32
+    ushr v0.s4, v1.s4, 1
+    ushr v0.s2, v1.s2, 16
+    ushr v0.d2, v1.d2, 40
+    ret()
+  let code = ops.finalize()
+  check code.len == 15 * 4
+  check word(code, 0) == 0x4F0B5420'u32
+  check word(code, 4) == 0x4F185420'u32
+  check word(code, 8) == 0x4F305420'u32
+  check word(code, 12) == 0x4F205420'u32
+  check word(code, 16) == 0x4F3F5420'u32
+  check word(code, 20) == 0x0F305420'u32
+  check word(code, 24) == 0x4F685420'u32
+  check word(code, 28) == 0x6F0D0420'u32
+  check word(code, 32) == 0x6F180420'u32
+  check word(code, 36) == 0x6F300420'u32
+  check word(code, 40) == 0x6F200420'u32
+  check word(code, 44) == 0x6F3F0420'u32
+  check word(code, 48) == 0x2F300420'u32
+  check word(code, 52) == 0x6F580420'u32
+  check word(code, 56) == 0xD65F03C0'u32
+
+test "aarch64 ext":
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    ext v0.b8, v1.b8, v2.b8, 0
+    ext v0.b8, v1.b8, v2.b8, 7
+    ext v0.b16, v1.b16, v2.b16, 0
+    ext v0.b16, v1.b16, v2.b16, 4
+    ext v0.b16, v1.b16, v2.b16, 15
+    ret()
+  let code = ops.finalize()
+  check code.len == 6 * 4
+  check word(code, 0) == 0x2E020020'u32
+  check word(code, 4) == 0x2E023820'u32
+  check word(code, 8) == 0x6E020020'u32
+  check word(code, 12) == 0x6E022020'u32
+  check word(code, 16) == 0x6E027820'u32
+  check word(code, 20) == 0xD65F03C0'u32
+
 test "aarch64 SIMD loads and stores":
   var ops = initVecAssembler(0)
   dynasm ops:
@@ -235,5 +293,35 @@ when defined(arm64) or defined(aarch64):
     f(addr x[0], addr y[0], addr z[0])
     var w = [0'f32, 0, 0, 0]
     for i in 0..3: w[i] = x[i] + y[i]
+    check z == w
+    buf.destroy()
+
+  test "aarch64 JIT shl/ushr/orr/ext execute correctly":
+    # ChaCha-shaped work: rotr32 via shl+ushr+orr on 4 lanes, then a
+    # byte-lane rotate via ext. Scalar oracle per lane.
+    proc buildRotr(): ExecutableBuffer =
+      var a = newAssembler(akAarch64)
+      dynasm a:
+        arch aarch64
+        ldr q0, [x0]
+        `shl` v1.s4, v0.s4, 7
+        ushr v2.s4, v0.s4, 25
+        orr v1.b16, v1.b16, v2.b16
+        ext v1.b16, v1.b16, v1.b16, 4
+        str q1, [x1]
+        ret()
+      a.finalize()
+    proc rotr32(x: uint32, n: int): uint32 =
+      (x shl n) or (x shr (32 - n))
+    var buf = buildRotr()
+    let f = cast[proc(a, b: pointer) {.cdecl.}](buf.ptrAt(
+      AssemblyOffset(0)))
+    var x = [0x12345678'u32, 0xFFFFFFFF'u32, 0x00000001'u32,
+      0x80000000'u32]
+    var z = [0'u32, 0, 0, 0]
+    f(addr x[0], addr z[0])
+    # rotr(x, 25) per lane, then lanes rotated by one (ext #4).
+    var w = [0'u32, 0, 0, 0]
+    for i in 0..3: w[(i + 3) mod 4] = rotr32(x[i], 25)
     check z == w
     buf.destroy()

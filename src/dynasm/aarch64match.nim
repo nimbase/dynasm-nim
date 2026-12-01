@@ -614,6 +614,24 @@ proc a64CheckStretched(mn: string, arg: NimNode, stmt: NimNode) =
     error("dynasm: '" & mn & "' unrepresentable 64-bit immediate",
       arg)
 
+proc a64CheckVecShImm(mn: string, elemBytes: int, isRight: bool,
+    arg: NimNode, stmt: NimNode) =
+  ## Static range check for shl/ushr immediates; dynamics re-check
+  ## at runtime in a64VecShImm.
+  let (isLit, v) = intLitVal(arg)
+  if not isLit: return
+  let bits = int64(elemBytes * 8)
+  if isRight:
+    checkU(mn, v, 1, bits, "shift amount", arg)
+  else:
+    checkU(mn, v, 0, bits - 1, "shift amount", arg)
+
+proc a64CheckVecExt(mn: string, is128: bool, arg: NimNode,
+    stmt: NimNode) =
+  let (isLit, v) = intLitVal(arg)
+  if not isLit: return
+  checkU(mn, v, 0, (if is128: 15 else: 7), "extract position", arg)
+
 proc a64MemScale(shape: A64Shape): int =
   ## Access log2 size for fMemU/fMemX: B unscaled, H/1, S/2, D/3,
   ## Q/4 (rs Ubits vs Uscaled per row).
@@ -999,6 +1017,36 @@ proc a64Emit*(mn: string, entry: A64Entry, args: seq[NimNode],
     let s = regExpr(args[1], aliases)
     let qLit = newLit(argInfo[0].vIs128)
     return quote do: a64DupG(`o`, `baseLit`, `d`, `s`, `qLit`)
+  of fVecShImm:
+    let d = vecReg(argInfo[0])
+    let s = vecReg(argInfo[1])
+    if argInfo[0].vElem != argInfo[1].vElem or
+        argInfo[0].vIs128 != argInfo[1].vIs128:
+      error("dynasm: '" & mn &
+        "' vector operands need the same arrangement, e.g. v0.s4, " &
+        "v1.s4", stmt)
+    let isRight = mn == "ushr"
+    a64CheckVecShImm(mn, argInfo[0].vElem, isRight, args[2], stmt)
+    let shift = immI64(args[2])
+    let esizeLit = newLit(argInfo[0].vElem * 8)
+    let qLit = newLit(argInfo[0].vIs128)
+    let rLit = newLit(isRight)
+    return quote do:
+      a64VecShImm(`o`, `baseLit`, `d`, `s`, `shift`, `esizeLit`,
+        `qLit`, `rLit`)
+  of fVecExt:
+    let (d, s1, s2) = (vecReg(argInfo[0]), vecReg(argInfo[1]),
+      vecReg(argInfo[2]))
+    for a in [argInfo[1], argInfo[2]]:
+      if a.vElem != 1 or a.vIs128 != argInfo[0].vIs128:
+        error("dynasm: '" & mn &
+          "' vector operands need the same byte arrangement, e.g. " &
+          "v0.b16, v1.b16, v2.b16", stmt)
+    a64CheckVecExt(mn, argInfo[0].vIs128, args[3], stmt)
+    let pos = immI64(args[3])
+    let qLit = newLit(argInfo[0].vIs128)
+    return quote do:
+      a64VecExt(`o`, `baseLit`, `d`, `s1`, `s2`, `pos`, `qLit`)
   of fMemU:
     let rt = regExpr(args[0], aliases)
     let scale = a64MemScale(argInfo[0].shape)
