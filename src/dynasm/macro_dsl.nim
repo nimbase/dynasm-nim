@@ -470,13 +470,17 @@ const polyVecMnemonics = ["pmuludq", "paddq", "pand"]
 
 # P2 VEX (AVX/AVX2/BMI2). Only the listed mnemonics are supported —
 # no general AVX.
-const vexArithMnemonics = ["vpaddd", "vpxor", "vpand", "vpaddq", "vpor"]
+const vexArithMnemonics = ["vpaddd", "vpxor", "vpand", "vpandn",
+  "vpaddq", "vpor", "vpunpckldq", "vpunpckhdq", "vpunpcklqdq",
+  "vpunpckhqdq"]
 const vexShufdMnemonic = "vpshufd"
 const vexShiftMnemonics = ["vpslld", "vpsrld", "vpsllq", "vpsrlq"]
 const vexMovMnemonic = "vmovdqu"
 const vexZeroMnemonic = "vzeroupper"
 const mulxMnemonic = "mulx"
 const vexShufbMnemonic = "vpshufb"
+const vexPerm2Mnemonic = "vperm2i128"
+const vexBroadcastMnemonic = "vpbroadcastd"
 
 # P3 detector mnemonics. Zero-operand system instructions used by
 # runtime feature gates (cpuid leaf queries, xgetbv XCR0 check).
@@ -549,7 +553,8 @@ proc isDynasmWord(mn: string): bool =
   if mn in vexArithMnemonics or mn == vexShufdMnemonic or
       mn in vexShiftMnemonics or mn == vexMovMnemonic or
       mn == vexZeroMnemonic or mn == mulxMnemonic or
-      mn == vexShufbMnemonic:
+      mn == vexShufbMnemonic or mn == vexPerm2Mnemonic or
+      mn == vexBroadcastMnemonic:
     return true
   if mn in detectorMnemonics:
     return true
@@ -1752,6 +1757,63 @@ proc validateVmovdqu(mn: string, args: seq[NimNode],
       # the runtime side derives L from the register operand.
       validateVexMemAnyWidth(mn, args[memIdx], aliases, stmt)
 
+proc validateVexPerm2(mn: string, args: seq[NimNode],
+    aliases: Table[string, string], stmt: NimNode) =
+  ## vperm2i128 ymm, ymm, ymm/mem256, imm8. YMM-only.
+  let d = classifyOperand(args[0], aliases)
+  let s1 = classifyOperand(args[1], aliases)
+  let s2 = classifyOperand(args[2], aliases)
+  for i, o in [d, s1]:
+    if o.kind != oskReg and o.kind != oskOther:
+      error("dynasm: '" & mn & "' needs YMM register operands", args[i])
+    if o.kind == oskReg and o.cls != "rcYmm":
+      error("dynasm: '" & mn & "' is YMM-only (256-bit)", args[i])
+  if s2.kind == oskReg:
+    if s2.cls != "rcYmm":
+      error("dynasm: '" & mn & "' is YMM-only (256-bit)", args[2])
+  elif s2.kind == oskMem:
+    validateVexMem(mn, args[2], true, aliases, stmt)
+  elif s2.kind != oskOther:
+    error("dynasm: '" & mn &
+      "' needs a YMM register or memory source", args[2])
+  let im = classifyOperand(args[3], aliases)
+  if im.kind == oskImm and im.isLit:
+    if im.lit < 0 or im.lit > 255:
+      error("dynasm: '" & mn & "' immediate " & $im.lit &
+        " does not fit in a byte (0-255)", args[3])
+  elif im.kind == oskImm or im.kind == oskOther:
+    discard
+  else:
+    error("dynasm: '" & mn & "' fourth operand must be an 8-bit " &
+      "immediate like 0x20", args[3])
+
+proc validateVexBroadcast(mn: string, args: seq[NimNode],
+    aliases: Table[string, string], stmt: NimNode) =
+  ## vpbroadcastd xmm/ymm, xmm/m32. dst width sets L; src is always
+  ## a single dword (xmm reg low lane or 32-bit mem).
+  let d = classifyOperand(args[0], aliases)
+  let s = classifyOperand(args[1], aliases)
+  if d.kind != oskReg and d.kind != oskOther:
+    error("dynasm: '" & mn & "' destination must be a vector register",
+      args[0])
+  if d.kind == oskReg and not isVecCls(d.cls):
+    error("dynasm: '" & mn &
+      "' destination must be an XMM/YMM register", args[0])
+  if s.kind == oskReg:
+    if s.cls != "rcXmm":
+      error("dynasm: '" & mn &
+        "' register source must be an XMM register (low dword broadcast)",
+        args[1])
+  elif s.kind == oskMem:
+    if s.size != "" and s.size != "szNone" and s.size != "sz32":
+      error("dynasm: '" & mn &
+        "' memory source must be 32-bit: use dword [reg..]", args[1])
+    rejectVecInMem(mn, args[1], aliases)
+    rejectHigh8InMem(mn, args[1], aliases)
+  elif s.kind != oskOther:
+    error("dynasm: '" & mn &
+      "' source must be an XMM register or 32-bit memory", args[1])
+
 proc validateMulx(args: seq[NimNode],
     aliases: Table[string, string], stmt: NimNode) =
   for i in 0 ..< 2:
@@ -2258,7 +2320,8 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
             mn in vexArithMnemonics or mn == vexShufdMnemonic or
             mn in vexShiftMnemonics or mn == vexMovMnemonic or
             mn == vexZeroMnemonic or mn == mulxMnemonic or
-            mn == vexShufbMnemonic or mn in detectorMnemonics:
+            mn == vexShufbMnemonic or mn == vexPerm2Mnemonic or
+            mn == vexBroadcastMnemonic or mn in detectorMnemonics:
           error("dynasm: '" & mn &
             "' is an x86 instruction; use arch x64/x86 for it", stmt)
         error("dynasm: unhandled mnemonic '" & mn & "'", stmt)
@@ -2793,6 +2856,33 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
       let s2 = opAst(2)
       result.add(quote do: dynasmVexShufb(`o`, `d`, `s1`, `s2`,
         `isX64Lit`))
+      continue
+    elif mn == vexPerm2Mnemonic:
+      if args.len != 4:
+        error("vperm2i128 needs 4 args: dst, src1, src2, imm8", stmt)
+      validateVexCommon(mn, args, aliases, curIsX64, stmt)
+      validateVexPerm2(mn, args, aliases, stmt)
+      let d = opAst(0)
+      let s1 = opAst(1)
+      let s2 = opAst(2)
+      let immNode = args[3]
+      result.add(quote do:
+        block:
+          let dynasmDst = `d`
+          let dynasmSrc1 = `s1`
+          let dynasmSrc2 = `s2`
+          let dynasmImm = cast[int64](`immNode`)
+          dynasmVexPerm2(`o`, dynasmDst, dynasmSrc1, dynasmSrc2,
+            dynasmImm, `isX64Lit`))
+      continue
+    elif mn == vexBroadcastMnemonic:
+      if args.len != 2:
+        error("vpbroadcastd needs 2 args: dst, src", stmt)
+      validateVexCommon(mn, args, aliases, curIsX64, stmt)
+      validateVexBroadcast(mn, args, aliases, stmt)
+      let d = opAst(0)
+      let s = opAst(1)
+      result.add(quote do: dynasmVexBroadcast(`o`, `d`, `s`, `isX64Lit`))
       continue
     elif mn in detectorMnemonics:
       if args.len != 0:

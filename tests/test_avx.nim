@@ -58,6 +58,35 @@ test "vpshufb encodings":
     0xC4'u8, 0xE2'u8, 0x75'u8, 0x00'u8, 0x00'u8,
     0xC4'u8, 0x42'u8, 0x31'u8, 0x00'u8, 0xC2'u8]
 
+test "vex unpack + perm2 + broadcast + andn encodings":
+  ## AVX2 SoA transpose set for the 8-way SHA-256 batch kernel.
+  ## Every byte pinned against `clang -mavx2` (AT&T syntax).
+  var v = initVecAssembler(0)
+  dynasm v:
+    arch x64
+    vpunpckldq ymm8, ymm0, ymm1
+    vpunpckhdq ymm9, ymm0, ymm1
+    vpunpcklqdq ymm0, ymm1, ymm2
+    vpunpckhqdq ymm1, ymm2, ymm3
+    vperm2i128 ymm2, ymm0, ymm1, 0x20
+    vperm2i128 ymm2, ymm0, ymm1, 0x31
+    vpbroadcastd ymm0, dword [rax]
+    vpbroadcastd ymm1, xmm2
+    vpandn ymm0, ymm1, ymm2
+    vpunpckldq xmm2, xmm0, xmm1
+    vpbroadcastd xmm0, dword [rax]
+  check v.finalize() == @[0xC5'u8, 0x7D'u8, 0x62'u8, 0xC1'u8,
+    0xC5'u8, 0x7D'u8, 0x6A'u8, 0xC9'u8,
+    0xC5'u8, 0xF5'u8, 0x6C'u8, 0xC2'u8,
+    0xC5'u8, 0xED'u8, 0x6D'u8, 0xCB'u8,
+    0xC4'u8, 0xE3'u8, 0x7D'u8, 0x46'u8, 0xD1'u8, 0x20'u8,
+    0xC4'u8, 0xE3'u8, 0x7D'u8, 0x46'u8, 0xD1'u8, 0x31'u8,
+    0xC4'u8, 0xE2'u8, 0x7D'u8, 0x58'u8, 0x00'u8,
+    0xC4'u8, 0xE2'u8, 0x7D'u8, 0x58'u8, 0xCA'u8,
+    0xC5'u8, 0xF5'u8, 0xDF'u8, 0xC2'u8,
+    0xC5'u8, 0xF9'u8, 0x62'u8, 0xD1'u8,
+    0xC4'u8, 0xE2'u8, 0x79'u8, 0x58'u8, 0x00'u8]
+
 test "vpshufd and vex shift encodings":
   var v = initVecAssembler(0)
   dynasm v:
@@ -189,6 +218,38 @@ test "vex operand rules are enforced":
     dynasm ops:
       arch x64
       vpshufb xmm0, xmm1, [rax]
+  accepts:
+    dynasm ops:
+      arch x64
+      vpunpckldq ymm0, ymm1, ymm2
+  accepts:
+    dynasm ops:
+      arch x64
+      vpunpckhqdq ymm0, ymm1, ymmword [rax]
+  accepts:
+    dynasm ops:
+      arch x64
+      vpandn ymm0, ymm1, ymm2
+  accepts:
+    dynasm ops:
+      arch x64
+      vperm2i128 ymm0, ymm1, ymm2, 0x20
+  accepts:
+    dynasm ops:
+      arch x64
+      vperm2i128 ymm0, ymm1, ymmword [rax], 0x31
+  accepts:
+    dynasm ops:
+      arch x64
+      vpbroadcastd ymm0, dword [rax]
+  accepts:
+    dynasm ops:
+      arch x64
+      vpbroadcastd ymm1, xmm2
+  accepts:
+    dynasm ops:
+      arch x64
+      vpbroadcastd xmm0, dword [rax]
   rejects:
     dynasm ops:
       arch x64
@@ -272,6 +333,38 @@ test "vex operand rules are enforced":
   rejects:
     dynasm ops:
       arch x64
+      vpunpckldq ymm0, ymm1
+  rejects:
+    dynasm ops:
+      arch x64
+      vpunpckldq xmm0, ymm1, xmm2
+  rejects:
+    dynasm ops:
+      arch x64
+      vpunpckldq [rax], ymm1, ymm2
+  rejects:
+    dynasm ops:
+      arch x64
+      vperm2i128 ymm0, ymm1, ymm2
+  rejects:
+    dynasm ops:
+      arch x64
+      vperm2i128 xmm0, xmm1, xmm2, 0x20
+  rejects:
+    dynasm ops:
+      arch x64
+      vperm2i128 ymm0, ymm1, ymm2, 256
+  rejects:
+    dynasm ops:
+      arch x64
+      vpbroadcastd ymm0, ymm1
+  rejects:
+    dynasm ops:
+      arch x64
+      vpbroadcastd ymm0, dqword [rax]
+  rejects:
+    dynasm ops:
+      arch x64
       vzeroupper xmm0
   rejects:
     dynasm ops:
@@ -281,6 +374,18 @@ test "vex operand rules are enforced":
     dynasm ops:
       arch aarch64
       vpshufb xmm0, xmm1, xmm2
+  rejects:
+    dynasm ops:
+      arch aarch64
+      vpunpckldq ymm0, ymm1, ymm2
+  rejects:
+    dynasm ops:
+      arch aarch64
+      vperm2i128 ymm0, ymm1, ymm2, 0x20
+  rejects:
+    dynasm ops:
+      arch aarch64
+      vpbroadcastd ymm0, dword [x0]
   rejects:
     dynasm ops:
       arch aarch64
@@ -652,6 +757,141 @@ when defined(amd64):
     buf.destroy()
     o
 
+  proc jitVexUnpack(a, b: array[32, uint8], mn: string): array[32, uint8] =
+    var asmObj = newAssembler(akX64)
+    var x = a
+    var y = b
+    var o: array[32, uint8]
+    if mn == "vpunpckldq":
+      dynasm asmObj:
+        arch x64
+        alias aptr, rdi, rcx
+        alias bptr, rsi, rdx
+        alias outptr, rdx, r8
+        vmovdqu ymm0, [aptr]
+        vmovdqu ymm1, [bptr]
+        vpunpckldq ymm0, ymm0, ymm1
+        vmovdqu [outptr], ymm0
+        vzeroupper()
+        ret()
+    elif mn == "vpunpckhdq":
+      dynasm asmObj:
+        arch x64
+        alias aptr, rdi, rcx
+        alias bptr, rsi, rdx
+        alias outptr, rdx, r8
+        vmovdqu ymm0, [aptr]
+        vmovdqu ymm1, [bptr]
+        vpunpckhdq ymm0, ymm0, ymm1
+        vmovdqu [outptr], ymm0
+        vzeroupper()
+        ret()
+    elif mn == "vpunpcklqdq":
+      dynasm asmObj:
+        arch x64
+        alias aptr, rdi, rcx
+        alias bptr, rsi, rdx
+        alias outptr, rdx, r8
+        vmovdqu ymm0, [aptr]
+        vmovdqu ymm1, [bptr]
+        vpunpcklqdq ymm0, ymm0, ymm1
+        vmovdqu [outptr], ymm0
+        vzeroupper()
+        ret()
+    else:
+      dynasm asmObj:
+        arch x64
+        alias aptr, rdi, rcx
+        alias bptr, rsi, rdx
+        alias outptr, rdx, r8
+        vmovdqu ymm0, [aptr]
+        vmovdqu ymm1, [bptr]
+        vpunpckhqdq ymm0, ymm0, ymm1
+        vmovdqu [outptr], ymm0
+        vzeroupper()
+        ret()
+    var buf = asmObj.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr x, addr y, addr o)
+    buf.destroy()
+    o
+
+  proc jitVexPerm2(a, b: array[32, uint8], imm: int64): array[32, uint8] =
+    var asmObj = newAssembler(akX64)
+    var x = a
+    var y = b
+    var o: array[32, uint8]
+    let n = imm
+    dynasm asmObj:
+      arch x64
+      alias aptr, rdi, rcx
+      alias bptr, rsi, rdx
+      alias outptr, rdx, r8
+      vmovdqu ymm0, [aptr]
+      vmovdqu ymm1, [bptr]
+      vperm2i128 ymm0, ymm0, ymm1, n
+      vmovdqu [outptr], ymm0
+      vzeroupper()
+      ret()
+    var buf = asmObj.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr x, addr y, addr o)
+    buf.destroy()
+    o
+
+  proc jitVexBroadcast32(w: uint32, toYmm: bool): array[32, uint8] =
+    var asmObj = newAssembler(akX64)
+    var x = w
+    var o: array[32, uint8]
+    if toYmm:
+      dynasm asmObj:
+        arch x64
+        alias inptr, rdi, rcx
+        alias outptr, rsi, rdx
+        vpbroadcastd ymm0, dword [inptr]
+        vmovdqu [outptr], ymm0
+        vzeroupper()
+        ret()
+    else:
+      dynasm asmObj:
+        arch x64
+        alias inptr, rdi, rcx
+        alias outptr, rsi, rdx
+        vpbroadcastd xmm0, dword [inptr]
+        vmovdqu [outptr], xmm0
+        ret()
+    var buf = asmObj.finalize()
+    type Fn = proc(a, b: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr x, addr o)
+    buf.destroy()
+    o
+
+  proc jitVexAndn(a, b: array[32, uint8]): array[32, uint8] =
+    var asmObj = newAssembler(akX64)
+    var x = a
+    var y = b
+    var o: array[32, uint8]
+    dynasm asmObj:
+      arch x64
+      alias aptr, rdi, rcx
+      alias bptr, rsi, rdx
+      alias outptr, rdx, r8
+      vmovdqu ymm0, [aptr]
+      vmovdqu ymm1, [bptr]
+      vpandn ymm0, ymm0, ymm1
+      vmovdqu [outptr], ymm0
+      vzeroupper()
+      ret()
+    var buf = asmObj.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr x, addr y, addr o)
+    buf.destroy()
+    o
+
   proc jitMulx64(a, b: uint64, useMem: bool): tuple[hi, lo: uint64] =
     var asmObj = newAssembler(akX64)
     var x = a
@@ -822,6 +1062,91 @@ when defined(amd64):
       for i in 0 ..< 32:
         let laneBase = i and 16
         check o[i] == x[laneBase + (15 - (i - laneBase))]
+    else:
+      skip()
+
+  test "vex unpack matches scalar":
+    if hostHasAvx2():
+      var a: array[32, uint8]
+      var b: array[32, uint8]
+      for i in 0 ..< 32:
+        a[i] = cast[uint8](i * 13 + 1)
+        b[i] = cast[uint8](i * 7 + 5)
+      proc lane32(x: array[32, uint8], l: int): uint32 =
+        uint32(x[4*l]) or (uint32(x[4*l+1]) shl 8) or
+          (uint32(x[4*l+2]) shl 16) or (uint32(x[4*l+3]) shl 24)
+      proc checkLane(o: array[32, uint8], l: int, w: uint32) =
+        for k in 0 ..< 4:
+          check o[4*l+k] == cast[uint8]((w shr (8*k)) and 0xFF'u32)
+      for (mn, pick) in [("vpunpckldq", 0), ("vpunpckhdq", 1),
+          ("vpunpcklqdq", 2), ("vpunpckhqdq", 3)]:
+        let o = jitVexUnpack(a, b, mn)
+        for lane128 in 0 ..< 2:
+          let base = lane128 * 4
+          let aw = [lane32(a, base), lane32(a, base+1),
+            lane32(a, base+2), lane32(a, base+3)]
+          let bw = [lane32(b, base), lane32(b, base+1),
+            lane32(b, base+2), lane32(b, base+3)]
+          case pick
+          of 0: # ldq: a0 b0 a1 b1
+            checkLane(o, base, aw[0]); checkLane(o, base+1, bw[0])
+            checkLane(o, base+2, aw[1]); checkLane(o, base+3, bw[1])
+          of 1: # hdq: a2 b2 a3 b3
+            checkLane(o, base, aw[2]); checkLane(o, base+1, bw[2])
+            checkLane(o, base+2, aw[3]); checkLane(o, base+3, bw[3])
+          of 2: # lqdq: a0 b0 a2 b2 (64-bit lanes)
+            checkLane(o, base, aw[0]); checkLane(o, base+1, aw[1])
+            checkLane(o, base+2, bw[0]); checkLane(o, base+3, bw[1])
+          else: # hqdq: per 128-bit lane dst=[a2 a3 b2 b3] in dword
+            # terms (high 64 of each source lane interleaved).
+            checkLane(o, base, aw[2]); checkLane(o, base+1, aw[3])
+            checkLane(o, base+2, bw[2]); checkLane(o, base+3, bw[3])
+    else:
+      skip()
+
+  test "vperm2i128 matches scalar":
+    if hostHasAvx2():
+      var a: array[32, uint8]
+      var b: array[32, uint8]
+      for i in 0 ..< 32:
+        a[i] = cast[uint8](i)
+        b[i] = cast[uint8](100 + i)
+      # 0x20: dst[127:0]=a[127:0], dst[255:128]=b[127:0]
+      let o0 = jitVexPerm2(a, b, 0x20)
+      for i in 0 ..< 16: check o0[i] == a[i]
+      for i in 0 ..< 16: check o0[16+i] == b[i]
+      # 0x31: dst[127:0]=a[255:128], dst[255:128]=b[255:128]
+      let o1 = jitVexPerm2(a, b, 0x31)
+      for i in 0 ..< 16: check o1[i] == a[16+i]
+      for i in 0 ..< 16: check o1[16+i] == b[16+i]
+    else:
+      skip()
+
+  test "vpbroadcastd matches scalar":
+    if hostHasAvx2():
+      let oY = jitVexBroadcast32(0xDEADBEEFu32, true)
+      for lane in 0 ..< 8:
+        let w = uint32(oY[4*lane]) or (uint32(oY[4*lane+1]) shl 8) or
+          (uint32(oY[4*lane+2]) shl 16) or (uint32(oY[4*lane+3]) shl 24)
+        check w == 0xDEADBEEFu32
+      let oX = jitVexBroadcast32(0x12345678u32, false)
+      for lane in 0 ..< 4:
+        let w = uint32(oX[4*lane]) or (uint32(oX[4*lane+1]) shl 8) or
+          (uint32(oX[4*lane+2]) shl 16) or (uint32(oX[4*lane+3]) shl 24)
+        check w == 0x12345678u32
+    else:
+      skip()
+
+  test "vpandn matches scalar":
+    if hostHasAvx2():
+      var a: array[32, uint8]
+      var b: array[32, uint8]
+      for i in 0 ..< 32:
+        a[i] = cast[uint8](i * 13 + 1)
+        b[i] = cast[uint8](i * 7 + 5)
+      let o = jitVexAndn(a, b)
+      for i in 0 ..< 32:
+        check o[i] == ((not a[i]) and b[i])
     else:
       skip()
 

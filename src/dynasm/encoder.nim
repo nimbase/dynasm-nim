@@ -1304,7 +1304,12 @@ proc vexArithOpcode*(mn: string): uint8 =
   of "vpxor": 0xEF'u8
   of "vpor": 0xEB'u8
   of "vpand": 0xDB'u8
+  of "vpandn": 0xDF'u8
   of "vpaddq": 0xD4'u8
+  of "vpunpckldq": 0x62'u8
+  of "vpunpckhdq": 0x6A'u8
+  of "vpunpcklqdq": 0x6C'u8
+  of "vpunpckhqdq": 0x6D'u8
   else:
     raise impossibleRelocation("unknown VEX arith " & mn)
 
@@ -1357,6 +1362,43 @@ proc encVexShufbRegMem*(a: var auto, dst, s1: Register, mem: MemOp,
   encVex(a, 0x02'u8, false, (dst.code and 8) != 0, x, b, L, 1'u8,
     s1.code and 0xF'u8)
   a.push(0x00'u8)
+  emitMemModRMSIB(a, mem, dst.code and 7, isX64)
+
+proc encVexPerm2RegRegReg*(a: var auto, dst, s1, s2: Register,
+    imm: uint8) =
+  ## VPERM2I128: VEX.256.66.0F3A.46 /r ib. YMM-only (L=1 always).
+  encVex(a, 0x03'u8, false, (dst.code and 8) != 0, false,
+    (s2.code and 8) != 0, true, 1'u8, s1.code and 0xF'u8)
+  a.push(0x46'u8)
+  a.push(modrmByte(3, dst.code and 7, s2.code and 7))
+  a.push(imm)
+
+proc encVexPerm2RegMem*(a: var auto, dst, s1: Register, mem: MemOp,
+    imm: uint8, isX64: bool) =
+  let (x, b) = vexMemBits(mem)
+  encVex(a, 0x03'u8, false, (dst.code and 8) != 0, x, b, true, 1'u8,
+    s1.code and 0xF'u8)
+  a.push(0x46'u8)
+  emitMemModRMSIB(a, mem, dst.code and 7, isX64)
+  a.push(imm)
+
+proc encVexBroadcastRegReg*(a: var auto, dst, src: Register) =
+  ## VPBROADCASTD: VEX.66.0F38.58 /r, vvvv=0. dst xmm/ymm, src xmm
+  ## (low dword broadcast). L follows dst.
+  let L = dst.cls == rcYmm
+  encVex(a, 0x02'u8, false, (dst.code and 8) != 0, false,
+    (src.code and 8) != 0, L, 1'u8, 0'u8)
+  a.push(0x58'u8)
+  a.push(modrmByte(3, dst.code and 7, src.code and 7))
+
+proc encVexBroadcastRegMem*(a: var auto, dst: Register, mem: MemOp,
+    isX64: bool) =
+  ## VPBROADCASTD dst, m32: broadcast one dword. vvvv=0, L follows dst.
+  let L = dst.cls == rcYmm
+  let (x, b) = vexMemBits(mem)
+  encVex(a, 0x02'u8, false, (dst.code and 8) != 0, x, b, L, 1'u8,
+    0'u8)
+  a.push(0x58'u8)
   emitMemModRMSIB(a, mem, dst.code and 7, isX64)
 
 # SHA-NI (x64 only). Plain 0F 38 CB/CC/CD with NO mandatory prefix and

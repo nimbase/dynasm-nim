@@ -719,6 +719,41 @@ proc dynasmVexShufb*(a: var auto, dst, s1, s2: Operand, isX64: bool) =
   else:
     raise impossibleRelocation("unsupported vpshufb operands")
 
+proc dynasmVexPerm2*(a: var auto, dst, s1, s2: Operand, imm: int64,
+    isX64: bool) =
+  ## vperm2i128 ymm, ymm, ymm/mem256, imm8. YMM-only.
+  if imm < 0 or imm > 255:
+    raise impossibleRelocation("vperm2i128 imm8 out of range 0-255")
+  let ib = cast[uint8](imm)
+  if dst.kind != okReg or s1.kind != okReg:
+    raise impossibleRelocation("vperm2i128 needs register dst/src1")
+  if dst.reg.cls != rcYmm or s1.reg.cls != rcYmm:
+    raise impossibleRelocation("vperm2i128 is YMM-only")
+  if s2.kind == okReg:
+    if s2.reg.cls != rcYmm:
+      raise impossibleRelocation("vperm2i128 is YMM-only")
+    encVexPerm2RegRegReg(a, dst.reg, s1.reg, s2.reg, ib)
+  elif s2.kind == okMem:
+    encVexPerm2RegMem(a, dst.reg, s1.reg, s2.mem, ib, isX64)
+  else:
+    raise impossibleRelocation("unsupported vperm2i128 operands")
+
+proc dynasmVexBroadcast*(a: var auto, dst, src: Operand, isX64: bool) =
+  ## vpbroadcastd xmm/ymm, xmm/m32. L follows dst; src is one dword.
+  if dst.kind != okReg:
+    raise impossibleRelocation("vpbroadcastd needs vector dst")
+  if dst.reg.cls != rcXmm and dst.reg.cls != rcYmm:
+    raise impossibleRelocation("vpbroadcastd needs XMM/YMM dst")
+  if src.kind == okReg:
+    if src.reg.cls != rcXmm:
+      raise impossibleRelocation(
+        "vpbroadcastd register source must be XMM")
+    encVexBroadcastRegReg(a, dst.reg, src.reg)
+  elif src.kind == okMem:
+    encVexBroadcastRegMem(a, dst.reg, src.mem, isX64)
+  else:
+    raise impossibleRelocation("unsupported vpbroadcastd operands")
+
 proc dynasmCpuid*(a: var auto) =
   encCpuid(a)
 
