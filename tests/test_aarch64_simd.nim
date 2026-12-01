@@ -311,7 +311,7 @@ when defined(arm64) or defined(aarch64):
         str q1, [x1]
         ret()
       a.finalize()
-    proc rotr32(x: uint32, n: int): uint32 =
+    proc rotl32(x: uint32, n: int): uint32 =
       (x shl n) or (x shr (32 - n))
     var buf = buildRotr()
     let f = cast[proc(a, b: pointer) {.cdecl.}](buf.ptrAt(
@@ -320,8 +320,8 @@ when defined(arm64) or defined(aarch64):
       0x80000000'u32]
     var z = [0'u32, 0, 0, 0]
     f(addr x[0], addr z[0])
-    # rotr(x, 25) per lane, then lanes rotated by one (ext #4).
+    # rotl(x, 7) per lane, then lanes rotated by one (ext #4).
     var w = [0'u32, 0, 0, 0]
-    for i in 0..3: w[(i + 3) mod 4] = rotr32(x[i], 25)
+    for i in 0..3: w[(i + 3) mod 4] = rotl32(x[i], 7)
     check z == w
     buf.destroy()
