@@ -437,6 +437,9 @@ const sseAluMnemonics = ["addsd", "subsd", "mulsd", "divsd", "sqrtsd",
 const ssePdAluMnemonics = ["addpd", "subpd", "mulpd", "divpd", "sqrtpd",
   "maxpd", "minpd"]
 const ssePdLogicMnemonics = ["andpd", "orpd", "xorpd"]
+# SSE4.1 rounding (single mnemonic, mode in imm8): shares the 0F 3A /r ib
+# encoder with aeskeygenassist/pclmulqdq (see encSse3ARegReg).
+const roundSdMnemonic = "roundsd"
 
 # AES-NI (x64 only, no VEX/AVX forms) + integer-SSE moves/logic used by
 # AES kernels. Kept separate from the FP SSE tables so validators and
@@ -511,6 +514,7 @@ const a64InstrWords = ["mov", "mov.inverted", "mov.logical", "movz",
   "tbnz", "adr", "adrp", "nop", "hlt", "svc", "fmov", "fadd",
   "fsub", "fmul", "fdiv", "fmax", "fmin", "fneg", "fabs", "fsqrt",
   "fcmp", "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
+  "frintn", "frintp", "frintm", "frintz", "frinta", "frintx", "frinti",
   "dup", "movi", "shl", "ushr", "ext", "pmull", "pmull2", "rev64",
   "trn1", "bic", "cset"]
 
@@ -524,7 +528,9 @@ const a64OnlyWords = ["mov.inverted", "mov.logical", "movz", "movn",
   "ldp", "stp", "csel", "csinc", "ldur", "stur", "b", "b.cond", "bl", "br", "blr", "cbz", "cbnz",
   "tbz",   "tbnz", "adr", "adrp", "svc", "fmov", "fadd", "fsub",
   "fmul", "fdiv", "fmax", "fmin", "fneg", "fabs", "fsqrt", "fcmp",
-  "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "dup",
+  "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
+  "frintn", "frintp", "frintm", "frintz", "frinta", "frintx", "frinti",
+  "dup",
   "movi", "ushr", "ext", "pmull", "pmull2", "rev64", "trn1",
   "bic", "cset"]
 
@@ -540,6 +546,8 @@ proc isDynasmWord(mn: string): bool =
   if mn in aluMnemonics or mn in shiftMnemonics or mn in divMnemonics:
     return true
   if mn in sseMnemonics:
+    return true
+  if mn == roundSdMnemonic:
     return true
   if mn in aesMnemonics or mn == aesKeyGenMnemonic or
       mn in aesIntMnemonics:
@@ -645,6 +653,9 @@ proc suggestWord(mn: string): string =
   let dk = editDistance(mn, aesKeyGenMnemonic)
   if dk > 0 and dk <= thresh:
     cands.add((dk, aesKeyGenMnemonic))
+  let dr = editDistance(mn, roundSdMnemonic)
+  if dr > 0 and dr <= thresh:
+    cands.add((dr, roundSdMnemonic))
   for w in aesIntMnemonics:
     let d = editDistance(mn, w)
     if d > 0 and d <= thresh:
@@ -1384,6 +1395,41 @@ proc validateAluSd(mn: string, args: seq[NimNode],
 proc validateUcomisd(args: seq[NimNode], aliases: Table[string, string],
     stmt: NimNode) =
   validateAluSd("ucomisd", args, aliases, stmt)
+
+proc validateRoundSd(args: seq[NimNode], aliases: Table[string, string],
+    stmt: NimNode) =
+  ## `roundsd dst, src, mode`: dst is xmm, src is xmm/m64, mode is imm8
+  ## (0=nearest, 1=floor, 2=ceil, 3=trunc, 4=current; +8 suppresses
+  ## exceptions — the JIT uses 1/2/3 for Math.floor/ceil/trunc).
+  let d = classifyOperand(args[0], aliases)
+  let s = classifyOperand(args[1], aliases)
+  if d.kind != oskReg and d.kind != oskOther:
+    error("dynasm: 'roundsd' destination must be an XMM register",
+      args[0])
+  if d.kind == oskReg and not isXmmOperand(d):
+    error("dynasm: 'roundsd' destination must be an XMM register like xmm0",
+      args[0])
+  if s.kind == oskMem:
+    validateSseMemReg("roundsd", args[1], aliases, stmt)
+  elif s.kind == oskReg:
+    if not isXmmOperand(s):
+      error("dynasm: 'roundsd' source must be an XMM register or m64 " &
+        "memory", args[1])
+  elif s.kind != oskOther:
+    error("dynasm: 'roundsd' source must be an XMM register or m64 " &
+      "memory", args[1])
+  let im = classifyOperand(args[2], aliases)
+  if im.kind == oskImm and im.isLit:
+    if im.lit < 0 or im.lit > 255:
+      error("dynasm: 'roundsd' immediate " & $im.lit &
+        " does not fit in a byte (0-255)", args[2])
+  elif im.kind == oskImm:
+    discard # sized immOp byte(...) without literal: runtime range check
+  elif im.kind == oskOther:
+    discard # arbitrary Nim expr: encoded truncated to imm8 at runtime
+  else:
+    error("dynasm: 'roundsd' third operand must be an 8-bit rounding " &
+      "mode like 1 (floor)", args[2])
 
 proc validateMovPd(mn: string, args: seq[NimNode],
     aliases: Table[string, string], stmt: NimNode) =
@@ -2593,6 +2639,22 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
       let d = opAst(0)
       let s = opAst(1)
       result.add(quote do: dynasmCvttsd2si(`o`, `d`, `s`, `isX64Lit`))
+      continue
+    elif mn == roundSdMnemonic:
+      if args.len != 3:
+        error("roundsd needs 3 args: dst, src, mode", stmt)
+      validateSseCommon(mn, args, aliases, curIsX64, stmt)
+      validateRoundSd(args, aliases, stmt)
+      let d = opAst(0)
+      let s = opAst(1)
+      let immNode = args[2]
+      result.add(quote do:
+        block:
+          let dynasmDst = `d`
+          let dynasmSrc = `s`
+          let dynasmImm = cast[int64](`immNode`)
+          dynasmRoundSd(`o`, dynasmDst, dynasmSrc, dynasmImm,
+            `isX64Lit`))
       continue
     elif mn in ["movapd", "movupd"]:
       if args.len != 2:

@@ -46,6 +46,26 @@ test "sse movsd encodings":
     0xF2'u8, 0x41'u8, 0x0F'u8, 0x10'u8, 0x00'u8,
     0xF2'u8, 0x49'u8, 0x0F'u8, 0x2A'u8, 0xC8'u8]
 
+test "sse roundsd encodings":
+  # SSE4.1 rounding (mode in imm8: 1=floor, 2=ceil, 3=trunc). Bytes
+  # verified against clang (`roundsd xmm0, xmm1, 1` =
+  # 66 0F 3A 0B C1 01).
+  var v = initVecAssembler(0)
+  dynasm v:
+    arch x64
+    roundsd xmm0, xmm1, 1
+    roundsd xmm2, xmm3, 2
+    roundsd xmm8, xmm9, 3
+  check v.finalize() == @[0x66'u8, 0x0F'u8, 0x3A'u8, 0x0B'u8, 0xC1'u8,
+    0x01'u8, 0x66'u8, 0x0F'u8, 0x3A'u8, 0x0B'u8, 0xD3'u8, 0x02'u8,
+    0x66'u8, 0x45'u8, 0x0F'u8, 0x3A'u8, 0x0B'u8, 0xC1'u8, 0x03'u8]
+  var v2 = initVecAssembler(0)
+  dynasm v2:
+    arch x64
+    roundsd xmm2, [rax], 4
+  check v2.finalize() == @[0x66'u8, 0x0F'u8, 0x3A'u8, 0x0B'u8, 0x10'u8,
+    0x04'u8]
+
 test "sse scalar alu encodings":
   var v = initVecAssembler(0)
   dynasm v:

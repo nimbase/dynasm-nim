@@ -660,6 +660,42 @@ proc a64Entries*(mn: string): seq[A64Entry] =
       (0x1E624000'u32, [asS, asD, asNone, asNone, asNone], fRRn, -1),
       (0x1E22C000'u32, [asD, asS, asNone, asNone, asNone], fRRn, -1),
     ]
+  of "frintn":
+    # Bases pinned against Apple clang 16 (`clang -arch arm64 -c`).
+    @[
+      (0x1E244000'u32, [asS, asS, asNone, asNone, asNone], fRRn, -1),
+      (0x1E644000'u32, [asD, asD, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "frintp":
+    @[
+      (0x1E24C000'u32, [asS, asS, asNone, asNone, asNone], fRRn, -1),
+      (0x1E64C000'u32, [asD, asD, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "frintm":
+    @[
+      (0x1E254000'u32, [asS, asS, asNone, asNone, asNone], fRRn, -1),
+      (0x1E654000'u32, [asD, asD, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "frintz":
+    @[
+      (0x1E25C000'u32, [asS, asS, asNone, asNone, asNone], fRRn, -1),
+      (0x1E65C000'u32, [asD, asD, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "frinta":
+    @[
+      (0x1E264000'u32, [asS, asS, asNone, asNone, asNone], fRRn, -1),
+      (0x1E664000'u32, [asD, asD, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "frintx":
+    @[
+      (0x1E274000'u32, [asS, asS, asNone, asNone, asNone], fRRn, -1),
+      (0x1E674000'u32, [asD, asD, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "frinti":
+    @[
+      (0x1E27C000'u32, [asS, asS, asNone, asNone, asNone], fRRn, -1),
+      (0x1E67C000'u32, [asD, asD, asNone, asNone, asNone], fRRn, -1),
+    ]
   of "dup":
     @[
       (0x0E010C00'u32, [asVeB, asW, asNone, asNone, asNone], fDupG, -1),
@@ -753,7 +789,7 @@ proc a64Entries*(mn: string): seq[A64Entry] =
   else:
     @[]
 
-proc a64Mnemonics*(): array[78, string] =
+proc a64Mnemonics*(): array[85, string] =
   ["mov", "mov.inverted", "mov.logical", "movz", "movn", "movk",
     "add", "adds", "sub", "subs", "cmp", "cmn",
     "and", "orr", "eor", "ands", "tst", "mvn", "neg",
@@ -764,5 +800,6 @@ proc a64Mnemonics*(): array[78, string] =
     "adr", "adrp", "nop", "hlt", "svc", "fmov", "fadd", "fsub",
     "fmul", "fdiv", "fmax", "fmin", "fneg", "fabs", "fsqrt",
     "fcmp", "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
+    "frintn", "frintp", "frintm", "frintz", "frinta", "frintx", "frinti",
     "dup", "movi", "shl", "ushr", "ext", "pmull", "pmull2", "rev64",
     "trn1", "bic"]

@@ -104,6 +104,46 @@ test "aarch64 fcmp and conversions":
   check word(code, 44) == 0x1E22C000'u32
   check word(code, 48) == 0xD65F03C0'u32
 
+test "aarch64 frint rounding family":
+  # Scalar FP rounding (floor/ceil/trunc/nearest live here; vancode's
+  # Math.floor/ceil/trunc lanes use frintm/frintp/frintz on ARM64 and
+  # roundsd on x64). Every word below was produced by Apple clang 16
+  # targeting aarch64.
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    frintn s3, s7
+    frintp s3, s7
+    frintm s3, s7
+    frintz s3, s7
+    frinta s3, s7
+    frintx s3, s7
+    frinti s3, s7
+    frintn d3, d7
+    frintp d3, d7
+    frintm d3, d7
+    frintz d3, d7
+    frinta d3, d7
+    frintx d3, d7
+    frinti d3, d7
+    ret()
+  let code = ops.finalize()
+  check word(code, 0) == 0x1E2440E3'u32
+  check word(code, 4) == 0x1E24C0E3'u32
+  check word(code, 8) == 0x1E2540E3'u32
+  check word(code, 12) == 0x1E25C0E3'u32
+  check word(code, 16) == 0x1E2640E3'u32
+  check word(code, 20) == 0x1E2740E3'u32
+  check word(code, 24) == 0x1E27C0E3'u32
+  check word(code, 28) == 0x1E6440E3'u32
+  check word(code, 32) == 0x1E64C0E3'u32
+  check word(code, 36) == 0x1E6540E3'u32
+  check word(code, 40) == 0x1E65C0E3'u32
+  check word(code, 44) == 0x1E6640E3'u32
+  check word(code, 48) == 0x1E6740E3'u32
+  check word(code, 52) == 0x1E67C0E3'u32
+  check word(code, 56) == 0xD65F03C0'u32
+
 test "aarch64 dup and movi":
   var ops = initVecAssembler(0)
   dynasm ops:

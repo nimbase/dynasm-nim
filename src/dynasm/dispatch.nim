@@ -369,6 +369,19 @@ proc dynasmUcomisd*(a: var auto, lhs, rhs: Operand, isX64: bool) =
   else:
     raise impossibleRelocation("unsupported ucomisd operands")
 
+proc dynasmRoundSd*(a: var auto, dst, src: Operand, imm: int64,
+    isX64: bool) =
+  ## SSE4.1 ROUNDSD (66 0F 3A 0B /r ib): mode 1=floor, 2=ceil, 3=trunc.
+  if imm < 0 or imm > 255:
+    raise impossibleRelocation("roundsd imm8 out of range 0-255")
+  let ib = cast[uint8](imm)
+  if dst.kind == okReg and src.kind == okReg:
+    encSse3ARegReg(a, 0x0B'u8, dst.reg, src.reg, ib)
+  elif dst.kind == okReg and src.kind == okMem:
+    encSse3ARegMem(a, 0x0B'u8, dst.reg, src.mem, ib, isX64)
+  else:
+    raise impossibleRelocation("unsupported roundsd operands")
+
 proc dynasmCvtsi2sd*(a: var auto, dst, src: Operand, isX64: bool) =
   if dst.kind != okReg:
     raise impossibleRelocation("cvtsi2sd needs xmm dst")
