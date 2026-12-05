@@ -487,6 +487,11 @@ const vexAesMnemonics = ["vaesenc", "vaesenclast", "vaesdec", "vaesdeclast",
   "vaesimc"]
 const vexPclmulMnemonic = "vpclmulqdq"
 const vexBroadcastMnemonic = "vpbroadcastd"
+const vexSha512Msg1Mnemonic = "vsha512msg1"
+const vexSha512Msg2Mnemonic = "vsha512msg2"
+const vexSha512Rnds2Mnemonic = "vsha512rnds2"
+const vexSha512Mnemonics = [vexSha512Msg1Mnemonic, vexSha512Msg2Mnemonic,
+  vexSha512Rnds2Mnemonic]
 
 # P3 detector mnemonics. Zero-operand system instructions used by
 # runtime feature gates (cpuid leaf queries, xgetbv XCR0 check).
@@ -569,7 +574,7 @@ proc isDynasmWord(mn: string): bool =
       mn == vexZeroMnemonic or mn == mulxMnemonic or
       mn == vexShufbMnemonic or mn == vexPerm2Mnemonic or
       mn in vexAesMnemonics or mn == vexPclmulMnemonic or
-      mn == vexBroadcastMnemonic:
+      mn == vexBroadcastMnemonic or mn in vexSha512Mnemonics:
     return true
   if mn in detectorMnemonics:
     return true
@@ -1912,6 +1917,45 @@ proc validateVexBroadcast(mn: string, args: seq[NimNode],
     error("dynasm: '" & mn &
       "' source must be an XMM register or 32-bit memory", args[1])
 
+proc validateVexSha512(mn: string, args: seq[NimNode],
+    aliases: Table[string, string], stmt: NimNode) =
+  ## vsha512msg1 ymm,ymm,xmm/m128; vsha512msg2 ymm,ymm,ymm/m256;
+  ## vsha512rnds2 ymm,ymm,xmm/m128. dst+src1 YMM, src2 XMM (msg1/rnds2)
+  ## or YMM (msg2). L=1 always.
+  let d = classifyOperand(args[0], aliases)
+  let s1 = classifyOperand(args[1], aliases)
+  let s2 = classifyOperand(args[2], aliases)
+  if d.kind == oskMem or s1.kind == oskMem:
+    error("dynasm: '" & mn &
+      "' only takes a memory operand in last position", stmt)
+  for i, o in [d, s1, s2]:
+    if o.kind == oskImm or o.kind == oskLabel:
+      error("dynasm: '" & mn &
+        "' needs vector register (or memory) operands, not " &
+        "immediates/labels", args[i])
+    if o.kind == oskReg and not isVecCls(o.cls):
+      error("dynasm: '" & mn &
+        "' needs XMM/YMM registers like xmm0 or ymm0", args[i])
+  if d.kind == oskReg and d.cls != "rcYmm":
+    error("dynasm: '" & mn & "' destination must be a YMM register", args[0])
+  if s1.kind == oskReg and s1.cls != "rcYmm":
+    error("dynasm: '" & mn & "' src1 must be a YMM register", args[1])
+  if s2.kind == oskReg:
+    if mn == vexSha512Msg2Mnemonic:
+      if s2.cls != "rcYmm":
+        error("dynasm: '" & mn & "' src2 must be a YMM register", args[2])
+    else:
+      if s2.cls != "rcXmm":
+        error("dynasm: '" & mn & "' src2 must be an XMM register", args[2])
+  elif s2.kind == oskMem:
+    if mn == vexSha512Msg2Mnemonic:
+      validateVexMem(mn, args[2], true, aliases, stmt)
+    else:
+      validateVexMem(mn, args[2], false, aliases, stmt)
+  elif s2.kind != oskOther:
+    error("dynasm: '" & mn & "' src2 must be a vector register or memory",
+      args[2])
+
 proc validateMulx(args: seq[NimNode],
     aliases: Table[string, string], stmt: NimNode) =
   for i in 0 ..< 2:
@@ -2420,7 +2464,8 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
             mn == vexZeroMnemonic or mn == mulxMnemonic or
             mn == vexShufbMnemonic or mn == vexPerm2Mnemonic or
             mn in vexAesMnemonics or mn == vexPclmulMnemonic or
-            mn == vexBroadcastMnemonic or mn in detectorMnemonics:
+            mn == vexBroadcastMnemonic or mn in vexSha512Mnemonics or
+            mn in detectorMnemonics:
           error("dynasm: '" & mn &
             "' is an x86 instruction; use arch x64/x86 for it", stmt)
         error("dynasm: unhandled mnemonic '" & mn & "'", stmt)
@@ -3028,6 +3073,18 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
       let d = opAst(0)
       let s = opAst(1)
       result.add(quote do: dynasmVexBroadcast(`o`, `d`, `s`, `isX64Lit`))
+      continue
+    elif mn in vexSha512Mnemonics:
+      if args.len != 3:
+        error(mn & " needs 3 args: dst ymm, src1 ymm, src2", stmt)
+      validateVexCommon(mn, args, aliases, curIsX64, stmt)
+      validateVexSha512(mn, args, aliases, stmt)
+      let d = opAst(0)
+      let s1 = opAst(1)
+      let s2 = opAst(2)
+      let mnLit = newLit(mn)
+      result.add(quote do: dynasmVexSha512(`o`, `mnLit`, `d`, `s1`, `s2`,
+        `isX64Lit`))
       continue
     elif mn in detectorMnemonics:
       if args.len != 0:

@@ -1456,6 +1456,41 @@ proc encVexBroadcastRegMem*(a: var auto, dst: Register, mem: MemOp,
   a.push(0x58'u8)
   emitMemModRMSIB(a, mem, dst.code and 7, isX64)
 
+# VEX SHA512 (x64 only, AVX/SHA512 HW: Zen 5+/Arrow Lake+).
+# VEX.256.F2.0F38.CC (MSG1, ymm,ymm,xmm/m128),
+# VEX.256.F2.0F38.CD (MSG2, ymm,ymm,ymm/m256),
+# VEX.256.F2.0F38.CB (RNDS2, ymm,ymm,xmm/m128).
+# Same 3-operand VEX shape as VAES (dst, src1, src2), L=1 always
+# (dst ymm), pp=F2 (3). Verified against clang -msha512 output:
+# vsha512msg1 %xmm1,%ymm0 = C4 E2 7F CC C1,
+# vsha512msg2 %ymm1,%ymm0 = C4 E2 7F CD C1,
+# vsha512rnds2 %xmm2,%ymm1,%ymm0 = C4 E2 77 CB C2.
+# --------------------------------------------------------------------------
+
+proc vexSha512Opcode*(mn: string): uint8 =
+  case mn
+  of "vsha512msg1": 0xCC'u8
+  of "vsha512msg2": 0xCD'u8
+  of "vsha512rnds2": 0xCB'u8
+  else:
+    raise impossibleRelocation("unknown VEX SHA512 " & mn)
+
+proc encVexSha512RegRegReg*(a: var auto, mn: string, dst, s1, s2: Register) =
+  ## VEX.256.F2.0F38.CC/CD/CB /r. dst ymm, s1 ymm, s2 xmm (msg1/rnds2)
+  ## or ymm (msg2).
+  encVex(a, 0x02'u8, false, (dst.code and 8) != 0, false,
+    (s2.code and 8) != 0, true, 3'u8, s1.code and 0xF'u8)
+  a.push(vexSha512Opcode(mn))
+  a.push(modrmByte(3, dst.code and 7, s2.code and 7))
+
+proc encVexSha512RegMem*(a: var auto, mn: string, dst, s1: Register,
+    mem: MemOp, isX64: bool) =
+  let (x, b) = vexMemBits(mem)
+  encVex(a, 0x02'u8, false, (dst.code and 8) != 0, x, b, true, 3'u8,
+    s1.code and 0xF'u8)
+  a.push(vexSha512Opcode(mn))
+  emitMemModRMSIB(a, mem, dst.code and 7, isX64)
+
 # SHA-NI (x64 only). Plain 0F 38 CB/CC/CD with NO mandatory prefix and
 # NO VEX form: that is exactly what clang emits and what executes
 # (verified byte-for-byte, and behaviorally on real hardware). A 66

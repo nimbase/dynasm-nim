@@ -805,6 +805,27 @@ proc dynasmVexBroadcast*(a: var auto, dst, src: Operand, isX64: bool) =
   else:
     raise impossibleRelocation("unsupported vpbroadcastd operands")
 
+proc dynasmVexSha512*(a: var auto, mn: string, dst, s1, s2: Operand,
+    isX64: bool) =
+  ## VSHA512MSG1/RNDS2: ymm,ymm,xmm/m128; VSHA512MSG2: ymm,ymm,ymm/m256.
+  ## L=1 always (dst ymm). pp=F2.
+  if dst.kind != okReg or s1.kind != okReg:
+    raise impossibleRelocation(mn & " needs register dst/src1")
+  if dst.reg.cls != rcYmm or s1.reg.cls != rcYmm:
+    raise impossibleRelocation(mn & " dst/src1 must be YMM")
+  if s2.kind == okReg:
+    if mn == "vsha512msg2":
+      if s2.reg.cls != rcYmm:
+        raise impossibleRelocation(mn & " src2 must be YMM")
+    else:
+      if s2.reg.cls != rcXmm:
+        raise impossibleRelocation(mn & " src2 must be XMM")
+    encVexSha512RegRegReg(a, mn, dst.reg, s1.reg, s2.reg)
+  elif s2.kind == okMem:
+    encVexSha512RegMem(a, mn, dst.reg, s1.reg, s2.mem, isX64)
+  else:
+    raise impossibleRelocation("unsupported " & mn & " operands")
+
 proc dynasmCpuid*(a: var auto) =
   encCpuid(a)
 
