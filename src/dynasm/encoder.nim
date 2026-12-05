@@ -1364,6 +1364,61 @@ proc encVexShufbRegMem*(a: var auto, dst, s1: Register, mem: MemOp,
   a.push(0x00'u8)
   emitMemModRMSIB(a, mem, dst.code and 7, isX64)
 
+# ---------------------------------------------------------------------------
+# VAES + VPCLMULQDQ (VEX-encoded AES/PCLMUL, for the GCM bulk path).
+# Same 3-operand VEX shape as vpshufb (dst, src1, src2/mem), L follows
+# dst; vpclmulqdq adds an imm8 like the legacy 0F3A form. Verified
+# against clang -mvaes -mvpclmulqdq output.
+# ---------------------------------------------------------------------------
+
+proc vexAesOpcode*(mn: string): uint8 =
+  case mn
+  of "vaesenc": 0xDC'u8
+  of "vaesenclast": 0xDD'u8
+  of "vaesdec": 0xDE'u8
+  of "vaesdeclast": 0xDF'u8
+  of "vaesimc": 0xDB'u8
+  else:
+    raise impossibleRelocation("unknown VAES " & mn)
+
+proc encVexAesRegRegReg*(a: var auto, mn: string, dst, s1, s2: Register) =
+  ## VEX.128/256.66.0F38.DC/DD/DE/DF/DB /r.
+  let L = dst.cls == rcYmm
+  encVex(a, 0x02'u8, false, (dst.code and 8) != 0, false,
+    (s2.code and 8) != 0, L, 1'u8, s1.code and 0xF'u8)
+  a.push(vexAesOpcode(mn))
+  a.push(modrmByte(3, dst.code and 7, s2.code and 7))
+
+proc encVexAesRegMem*(a: var auto, mn: string, dst, s1: Register,
+    mem: MemOp, isX64: bool) =
+  let L = dst.cls == rcYmm
+  let (x, b) = vexMemBits(mem)
+  encVex(a, 0x02'u8, false, (dst.code and 8) != 0, x, b, L, 1'u8,
+    s1.code and 0xF'u8)
+  a.push(vexAesOpcode(mn))
+  emitMemModRMSIB(a, mem, dst.code and 7, isX64)
+
+proc encVexPclmulRegRegReg*(a: var auto, dst, s1, s2: Register,
+    imm: uint8) =
+  ## VEX.128/256.66.0F3A.44 /r ib. Each 128-bit lane selects halves
+  ## with the imm (0x00 = low, 0x11 = high), like legacy pclmulqdq.
+  let L = dst.cls == rcYmm
+  encVex(a, 0x03'u8, false, (dst.code and 8) != 0, false,
+    (s2.code and 8) != 0, L, 1'u8, s1.code and 0xF'u8)
+  a.push(0x44'u8)
+  a.push(modrmByte(3, dst.code and 7, s2.code and 7))
+  a.push(imm)
+
+proc encVexPclmulRegMem*(a: var auto, dst, s1: Register, mem: MemOp,
+    imm: uint8, isX64: bool) =
+  let L = dst.cls == rcYmm
+  let (x, b) = vexMemBits(mem)
+  encVex(a, 0x03'u8, false, (dst.code and 8) != 0, x, b, L, 1'u8,
+    s1.code and 0xF'u8)
+  a.push(0x44'u8)
+  emitMemModRMSIB(a, mem, dst.code and 7, isX64)
+  a.push(imm)
+
 proc encVexPerm2RegRegReg*(a: var auto, dst, s1, s2: Register,
     imm: uint8) =
   ## VPERM2I128: VEX.256.66.0F3A.46 /r ib. YMM-only (L=1 always).

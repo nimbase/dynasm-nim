@@ -114,6 +114,26 @@ test "ghash RIP-relative constant pool":
   check code[34] == 0x00'u8 # imm8, not rel32 tail
   check code[35] == 0xC3'u8
 
+test "vpclmulqdq encodings":
+  var v = initVecAssembler(0)
+  dynasm v:
+    arch x64
+    vpclmulqdq xmm0, xmm1, xmm2, 0x00
+    vpclmulqdq xmm0, xmm1, xmm2, 0x11
+    vpclmulqdq ymm0, ymm1, ymm2, 0x00
+    vpclmulqdq ymm0, ymm1, ymm2, 0x11
+    vpclmulqdq xmm8, xmm9, xmm10, 0x11
+    vpclmulqdq xmm0, xmm1, [rax], 0x10
+    vpclmulqdq ymm0, ymm1, [rax], 0x00
+  check v.finalize() == @[0xC4'u8, 0xE3'u8, 0x71'u8, 0x44'u8, 0xC2'u8,
+    0x00'u8,
+    0xC4'u8, 0xE3'u8, 0x71'u8, 0x44'u8, 0xC2'u8, 0x11'u8,
+    0xC4'u8, 0xE3'u8, 0x75'u8, 0x44'u8, 0xC2'u8, 0x00'u8,
+    0xC4'u8, 0xE3'u8, 0x75'u8, 0x44'u8, 0xC2'u8, 0x11'u8,
+    0xC4'u8, 0x43'u8, 0x31'u8, 0x44'u8, 0xC2'u8, 0x11'u8,
+    0xC4'u8, 0xE3'u8, 0x71'u8, 0x44'u8, 0x00'u8, 0x10'u8,
+    0xC4'u8, 0xE3'u8, 0x75'u8, 0x44'u8, 0x00'u8, 0x00'u8]
+
 test "ghash operand rules are enforced":
   var ops = initVecAssembler(0)
   accepts:
@@ -124,6 +144,14 @@ test "ghash operand rules are enforced":
     dynasm ops:
       arch x64
       pclmulqdq xmm0, xmm1, 0x00
+  accepts:
+    dynasm ops:
+      arch x64
+      vpclmulqdq xmm0, xmm1, xmm2, 0x00
+  accepts:
+    dynasm ops:
+      arch x64
+      vpclmulqdq ymm0, ymm1, [rax], 0x11
   accepts:
     dynasm ops:
       arch x64
@@ -168,6 +196,26 @@ test "ghash operand rules are enforced":
     dynasm ops:
       arch x64
       pclmulqdq xmm0, xmm1, 256
+  rejects:
+    dynasm ops:
+      arch x64
+      vpclmulqdq xmm0, xmm1, xmm2
+  rejects:
+    dynasm ops:
+      arch x64
+      vpclmulqdq xmm0, xmm1
+  rejects:
+    dynasm ops:
+      arch x64
+      vpclmulqdq xmm0, xmm1, xmm2, 256
+  rejects:
+    dynasm ops:
+      arch x64
+      vpclmulqdq xmm0, xmm1, ymm2, 0x00
+  rejects:
+    dynasm ops:
+      arch x64
+      vpclmulqdq rax, xmm1, xmm2, 0x00
   rejects:
     dynasm ops:
       arch x64
@@ -461,3 +509,132 @@ when defined(amd64):
     check sr[8] == 1'u8
     for i in 9 ..< 16:
       check sr[i] == 0'u8
+
+when defined(amd64):
+  proc hostHasVpclmulqdq(): bool =
+    ## cpuid.07H:ECX[10] (VPCLMULQDQ) plus AVX with OS YMM support
+    ## (same AVX/XCR0 discipline as the VAES gate in test_aesni).
+    var a = newAssembler(akX64)
+    dynasm a:
+      arch x64
+      push rbx
+      mov eax, 7
+      `xor` ecx, ecx
+      cpuid()
+      mov edx, 1024 # 1 shl 10
+      test ecx, edx
+      setnz al # vpclmulqdq bit
+      movzx r10d, al # park in r10d (volatile on both ABIs)
+      mov eax, 1
+      cpuid()
+      mov edx, 0x18000000 # bits 27+28 (OSXSAVE+AVX)
+      `and` ecx, edx
+      cmp ecx, edx
+      setz cl # both bits set
+      movzx r11d, cl # park in r11d (volatile on both ABIs)
+      `xor` ecx, ecx
+      xgetbv() # xcr0 -> edx:eax
+      `and` eax, 6
+      cmp eax, 6
+      setz dl # xcr0 has SSE+AVX state
+      movzx edx, dl # park in edx
+      `and` r10d, r11d
+      `and` r10d, edx
+      mov eax, r10d
+      pop rbx
+      ret()
+    var buf = a.finalize()
+    type Fn = proc(): int32 {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    let r = f()
+    buf.destroy()
+    r != 0
+
+  proc jitVexPclmul(a, b: array[16, uint8], imm: int64): array[16, uint8] =
+    ## Same carry-less multiply as jitPclmul, but 3-operand VEX with a
+    ## distinct destination: also proves the non-destructive form.
+    var asmObj = newAssembler(akX64)
+    var x = a
+    var y = b
+    var o: array[16, uint8]
+    let ib = imm
+    dynasm asmObj:
+      arch x64
+      alias aptr, rdi, rcx
+      alias bptr, rsi, rdx
+      alias outptr, rdx, r8
+      vmovdqu xmm0, [aptr]
+      vmovdqu xmm1, [bptr]
+      vpclmulqdq xmm2, xmm0, xmm1, ib
+      vmovdqu [outptr], xmm2
+      ret()
+    var buf = asmObj.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr x, addr y, addr o)
+    buf.destroy()
+    o
+
+  proc jitVexPclmulYmm(a0, a1, b0, b1: array[16, uint8],
+      imm: int64, o0, o1: var array[16, uint8]) =
+    ## Both YMM lanes in one instruction; each lane must match the
+    ## XMM oracle for the same imm.
+    var aa: array[32, uint8]
+    var bb: array[32, uint8]
+    var oo: array[32, uint8]
+    for i in 0 ..< 16:
+      aa[i] = a0[i]
+      aa[16 + i] = a1[i]
+      bb[i] = b0[i]
+      bb[16 + i] = b1[i]
+    let ib = imm
+    var asmObj = newAssembler(akX64)
+    dynasm asmObj:
+      arch x64
+      alias aptr, rdi, rcx
+      alias bptr, rsi, rdx
+      alias outptr, rdx, r8
+      vmovdqu ymm0, [aptr]
+      vmovdqu ymm1, [bptr]
+      vpclmulqdq ymm2, ymm0, ymm1, ib
+      vmovdqu [outptr], ymm2
+      vzeroupper()
+      ret()
+    var buf = asmObj.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr aa, addr bb, addr oo)
+    buf.destroy()
+    for i in 0 ..< 16:
+      o0[i] = oo[i]
+      o1[i] = oo[16 + i]
+
+  test "vpclmulqdq matches legacy pclmulqdq":
+    if not hostHasVpclmulqdq():
+      skip()
+    var a: array[16, uint8]
+    var b: array[16, uint8]
+    a[0] = 1'u8
+    b[0] = 0x1B'u8
+    for imm in [0x00'i64, 0x11]:
+      check jitVexPclmul(a, b, imm) == jitPclmul(a, b, imm)
+    var c: array[16, uint8]
+    var d: array[16, uint8]
+    c[8] = 2'u8
+    d[8] = 3'u8
+    for imm in [0x00'i64, 0x11]:
+      check jitVexPclmul(c, d, imm) == jitPclmul(c, d, imm)
+
+  test "vpclmulqdq ymm lanes are independent":
+    if not hostHasVpclmulqdq():
+      skip()
+    var a0, a1, b0, b1: array[16, uint8]
+    a0[0] = 1'u8
+    b0[0] = 0x1B'u8
+    a1[8] = 2'u8
+    b1[8] = 3'u8
+    for imm in [0x00'i64, 0x11]:
+      var o0, o1: array[16, uint8]
+      jitVexPclmulYmm(a0, a1, b0, b1, imm, o0, o1)
+      check o0 == jitPclmul(a0, b0, imm)
+      check o1 == jitPclmul(a1, b1, imm)

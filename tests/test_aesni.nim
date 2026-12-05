@@ -48,6 +48,31 @@ test "aesni high registers and memory forms":
     0x66'u8, 0x0F'u8, 0x6F'u8, 0x00'u8,
     0x66'u8, 0x0F'u8, 0x38'u8, 0xDC'u8, 0x43'u8, 0x08'u8]
 
+test "vaes round instruction encodings":
+  var v = initVecAssembler(0)
+  dynasm v:
+    arch x64
+    vaesenc xmm0, xmm1, xmm2
+    vaesenclast xmm0, xmm1, xmm2
+    vaesdec xmm0, xmm1, xmm2
+    vaesdeclast xmm0, xmm1, xmm2
+    vaesimc xmm0, xmm1, xmm2
+    vaesenc ymm0, ymm1, ymm2
+    vaesenclast ymm0, ymm1, ymm2
+    vaesenc xmm8, xmm9, xmm10
+    vaesenc xmm0, xmm1, [rax]
+    vaesenclast ymm0, ymm1, [rax]
+  check v.finalize() == @[0xC4'u8, 0xE2'u8, 0x71'u8, 0xDC'u8, 0xC2'u8,
+    0xC4'u8, 0xE2'u8, 0x71'u8, 0xDD'u8, 0xC2'u8,
+    0xC4'u8, 0xE2'u8, 0x71'u8, 0xDE'u8, 0xC2'u8,
+    0xC4'u8, 0xE2'u8, 0x71'u8, 0xDF'u8, 0xC2'u8,
+    0xC4'u8, 0xE2'u8, 0x71'u8, 0xDB'u8, 0xC2'u8,
+    0xC4'u8, 0xE2'u8, 0x75'u8, 0xDC'u8, 0xC2'u8,
+    0xC4'u8, 0xE2'u8, 0x75'u8, 0xDD'u8, 0xC2'u8,
+    0xC4'u8, 0x42'u8, 0x31'u8, 0xDC'u8, 0xC2'u8,
+    0xC4'u8, 0xE2'u8, 0x71'u8, 0xDC'u8, 0x00'u8,
+    0xC4'u8, 0xE2'u8, 0x75'u8, 0xDD'u8, 0x00'u8]
+
 test "aeskeygenassist encodings":
   var v = initVecAssembler(0)
   dynasm v:
@@ -133,6 +158,30 @@ test "aesni operand rules are enforced":
     dynasm ops:
       arch x64
       movdqu xmm0, dqword [rax]
+  accepts:
+    dynasm ops:
+      arch x64
+      vaesenc xmm0, xmm1, xmm2
+  accepts:
+    dynasm ops:
+      arch x64
+      vaesenclast ymm0, ymm1, [rax]
+  rejects:
+    dynasm ops:
+      arch x64
+      vaesenc xmm0, xmm1
+  rejects:
+    dynasm ops:
+      arch x64
+      vaesenc xmm0, xmm1, xmm2, 0x00
+  rejects:
+    dynasm ops:
+      arch x64
+      vaesenc xmm0, xmm1, ymm2
+  rejects:
+    dynasm ops:
+      arch x64
+      vaesenc rax, xmm1, xmm2
   rejects:
     dynasm ops:
       arch x64
@@ -555,3 +604,155 @@ when defined(amd64):
       check jitAssist(src, cast[int64](imm)) == assistEmu(src, imm)
     var z: array[16, uint8]
     check jitAssist(z, 0x01) == assistEmu(z, 0x01)
+
+when defined(amd64):
+  proc hostHasVaes(): bool =
+    ## cpuid.07H:ECX[9] (VAES) plus AVX with OS YMM support
+    ## (cpuid.01H:ECX[28] + ECX[27] + XCR0[2:1]): the VEX.256 forms
+    ## need the OS to save/restore YMM state, like AVX2.
+    var a = newAssembler(akX64)
+    dynasm a:
+      arch x64
+      push rbx
+      mov eax, 7
+      `xor` ecx, ecx
+      cpuid()
+      mov edx, 512 # 1 shl 9
+      test ecx, edx
+      setnz al # vaes bit
+      movzx r10d, al # park in r10d (volatile on both ABIs)
+      mov eax, 1
+      cpuid()
+      mov edx, 0x18000000 # bits 27+28 (OSXSAVE+AVX)
+      `and` ecx, edx
+      cmp ecx, edx
+      setz cl # both bits set
+      movzx r11d, cl # park in r11d (volatile on both ABIs)
+      `xor` ecx, ecx
+      xgetbv() # xcr0 -> edx:eax
+      `and` eax, 6
+      cmp eax, 6
+      setz dl # xcr0 has SSE+AVX state
+      movzx edx, dl # park in edx
+      `and` r10d, r11d
+      `and` r10d, edx
+      mov eax, r10d
+      pop rbx
+      ret()
+    var buf = a.finalize()
+    type Fn = proc(): int32 {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    let r = f()
+    buf.destroy()
+    r != 0
+
+  proc jitVaes128Enc(rk: array[11, array[16, uint8]],
+      pt: var array[16, uint8], ct: var array[16, uint8]) =
+    ## Same 10-round encrypt as jitAes128Enc, but 3-operand VAES:
+    ## distinct dst/src1/src2 registers also prove the non-destructive
+    ## form (sources stay live for the next round).
+    var a = newAssembler(akX64)
+    dynasm a:
+      arch x64
+      alias inptr, rdi, rcx
+      alias rkptr, rsi, rdx
+      alias outptr, rdx, r8
+      vmovdqu xmm0, [inptr]
+      vmovdqu xmm1, [rkptr]
+      vpxor xmm2, xmm0, xmm1
+      vaesenc xmm2, xmm2, [rkptr + 16]
+      vaesenc xmm2, xmm2, [rkptr + 32]
+      vaesenc xmm2, xmm2, [rkptr + 48]
+      vaesenc xmm2, xmm2, [rkptr + 64]
+      vaesenc xmm2, xmm2, [rkptr + 80]
+      vaesenc xmm2, xmm2, [rkptr + 96]
+      vaesenc xmm2, xmm2, [rkptr + 112]
+      vaesenc xmm2, xmm2, [rkptr + 128]
+      vaesenc xmm2, xmm2, [rkptr + 144]
+      vaesenclast xmm2, xmm2, [rkptr + 160]
+      vmovdqu [outptr], xmm2
+      ret()
+    var buf = a.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr pt, addr rk, addr ct)
+    buf.destroy()
+
+  proc jitVaesYmm2x(rk: array[11, array[16, uint8]],
+      p0, p1: array[16, uint8], c0, c1: var array[16, uint8]) =
+    ## Two blocks through one YMM pipeline (duplicated key schedule):
+    ## both lanes must match the scalar oracle independently.
+    var states: array[32, uint8]
+    var keys: array[11, array[32, uint8]]
+    for i in 0 ..< 16:
+      states[i] = p0[i]
+      states[16 + i] = p1[i]
+    for r in 0 ..< 11:
+      for i in 0 ..< 16:
+        keys[r][i] = rk[r][i]
+        keys[r][16 + i] = rk[r][i]
+    var outs: array[32, uint8]
+    var a = newAssembler(akX64)
+    dynasm a:
+      arch x64
+      alias inptr, rdi, rcx
+      alias rkptr, rsi, rdx
+      alias outptr, rdx, r8
+      vmovdqu ymm0, [inptr]
+      vmovdqu ymm1, [rkptr]
+      vpxor ymm2, ymm0, ymm1
+      vaesenc ymm2, ymm2, [rkptr + 32]
+      vaesenc ymm2, ymm2, [rkptr + 64]
+      vaesenc ymm2, ymm2, [rkptr + 96]
+      vaesenc ymm2, ymm2, [rkptr + 128]
+      vaesenc ymm2, ymm2, [rkptr + 160]
+      vaesenc ymm2, ymm2, [rkptr + 192]
+      vaesenc ymm2, ymm2, [rkptr + 224]
+      vaesenc ymm2, ymm2, [rkptr + 256]
+      vaesenc ymm2, ymm2, [rkptr + 288]
+      vaesenclast ymm2, ymm2, [rkptr + 320]
+      vmovdqu [outptr], ymm2
+      vzeroupper()
+      ret()
+    var buf = a.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr states, addr keys, addr outs)
+    buf.destroy()
+    for i in 0 ..< 16:
+      c0[i] = outs[i]
+      c1[i] = outs[16 + i]
+
+  test "vaes128 ecb encrypt matches NIST KAT":
+    if not hostHasVaes():
+      skip()
+    var key: array[16, uint8]
+    var pt: array[16, uint8]
+    for i in 0 ..< 16:
+      key[i] = cast[uint8](i)
+      pt[i] = cast[uint8](i * 17)
+    let rk = expandKey128(key)
+    let want: array[16, uint8] = [0x69'u8, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b,
+      0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]
+    check aesEncBlock(rk, pt) == want # scalar oracle sanity
+    var p = pt
+    var c: array[16, uint8]
+    jitVaes128Enc(rk, p, c)
+    check c == want
+
+  test "vaes ymm encrypts two blocks per instruction":
+    if not hostHasVaes():
+      skip()
+    var key: array[16, uint8]
+    var p0, p1: array[16, uint8]
+    for i in 0 ..< 16:
+      key[i] = cast[uint8](i * 3 + 1)
+      p0[i] = cast[uint8](i * 17 + 5)
+      p1[i] = cast[uint8](i * 13 + 9)
+    let rk = expandKey128(key)
+    let w0 = aesEncBlock(rk, p0)
+    let w1 = aesEncBlock(rk, p1)
+    var c0, c1: array[16, uint8]
+    jitVaesYmm2x(rk, p0, p1, c0, c1)
+    check c0 == w0
+    check c1 == w1

@@ -732,6 +732,44 @@ proc dynasmVexShufb*(a: var auto, dst, s1, s2: Operand, isX64: bool) =
   else:
     raise impossibleRelocation("unsupported vpshufb operands")
 
+proc dynasmVexAes*(a: var auto, mn: string, dst, s1, s2: Operand,
+    isX64: bool) =
+  ## VAES rounds: same 3-operand contract as vpshufb (dst, src1,
+  ## src2/mem, one width), on the 0F38 map with the AES opcode.
+  vexCheckReg(dst, mn & " dst")
+  vexCheckReg(s1, mn & " src1")
+  vexCheckAgree(dst, s1, s2, mn)
+  if dst.kind != okReg or s1.kind != okReg:
+    raise impossibleRelocation(mn & " needs register dst/src1")
+  if s2.kind == okReg:
+    vexCheckReg(s2, mn & " src2")
+    encVexAesRegRegReg(a, mn, dst.reg, s1.reg, s2.reg)
+  elif s2.kind == okMem:
+    encVexAesRegMem(a, mn, dst.reg, s1.reg, s2.mem, isX64)
+  else:
+    raise impossibleRelocation("unsupported " & mn & " operands")
+
+proc dynasmVexPclmul*(a: var auto, dst, s1, s2: Operand, imm: int64,
+    isX64: bool) =
+  ## VPCLMULQDQ: 4-operand VEX.66.0F3A.44 (dst, src1, src2/mem, imm8).
+  ## XMM and YMM both allowed; lanes select halves with the imm
+  ## (0x00 = low, 0x11 = high), like legacy pclmulqdq.
+  if imm < 0 or imm > 255:
+    raise impossibleRelocation("vpclmulqdq imm8 out of range 0-255")
+  let ib = cast[uint8](imm)
+  vexCheckReg(dst, "vpclmulqdq dst")
+  vexCheckReg(s1, "vpclmulqdq src1")
+  vexCheckAgree(dst, s1, s2, "vpclmulqdq")
+  if dst.kind != okReg or s1.kind != okReg:
+    raise impossibleRelocation("vpclmulqdq needs register dst/src1")
+  if s2.kind == okReg:
+    vexCheckReg(s2, "vpclmulqdq src2")
+    encVexPclmulRegRegReg(a, dst.reg, s1.reg, s2.reg, ib)
+  elif s2.kind == okMem:
+    encVexPclmulRegMem(a, dst.reg, s1.reg, s2.mem, ib, isX64)
+  else:
+    raise impossibleRelocation("unsupported vpclmulqdq operands")
+
 proc dynasmVexPerm2*(a: var auto, dst, s1, s2: Operand, imm: int64,
     isX64: bool) =
   ## vperm2i128 ymm, ymm, ymm/mem256, imm8. YMM-only.
