@@ -724,35 +724,40 @@ when defined(amd64):
       c1[i] = outs[16 + i]
 
   test "vaes128 ecb encrypt matches NIST KAT":
-    if not hostHasVaes():
+    # NOTE: skip() only marks the test (Nim 2.4 executes the body
+    # anyway), so execution itself must be gated: translators can
+    # advertise no VAES bits while faulting VEX forms.
+    if hostHasVaes():
+      var key: array[16, uint8]
+      var pt: array[16, uint8]
+      for i in 0 ..< 16:
+        key[i] = cast[uint8](i)
+        pt[i] = cast[uint8](i * 17)
+      let rk = expandKey128(key)
+      let want: array[16, uint8] = [0x69'u8, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b,
+        0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]
+      check aesEncBlock(rk, pt) == want # scalar oracle sanity
+      var p = pt
+      var c: array[16, uint8]
+      jitVaes128Enc(rk, p, c)
+      check c == want
+    else:
       skip()
-    var key: array[16, uint8]
-    var pt: array[16, uint8]
-    for i in 0 ..< 16:
-      key[i] = cast[uint8](i)
-      pt[i] = cast[uint8](i * 17)
-    let rk = expandKey128(key)
-    let want: array[16, uint8] = [0x69'u8, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b,
-      0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]
-    check aesEncBlock(rk, pt) == want # scalar oracle sanity
-    var p = pt
-    var c: array[16, uint8]
-    jitVaes128Enc(rk, p, c)
-    check c == want
 
   test "vaes ymm encrypts two blocks per instruction":
-    if not hostHasVaes():
+    if hostHasVaes():
+      var key: array[16, uint8]
+      var p0, p1: array[16, uint8]
+      for i in 0 ..< 16:
+        key[i] = cast[uint8](i * 3 + 1)
+        p0[i] = cast[uint8](i * 17 + 5)
+        p1[i] = cast[uint8](i * 13 + 9)
+      let rk = expandKey128(key)
+      let w0 = aesEncBlock(rk, p0)
+      let w1 = aesEncBlock(rk, p1)
+      var c0, c1: array[16, uint8]
+      jitVaesYmm2x(rk, p0, p1, c0, c1)
+      check c0 == w0
+      check c1 == w1
+    else:
       skip()
-    var key: array[16, uint8]
-    var p0, p1: array[16, uint8]
-    for i in 0 ..< 16:
-      key[i] = cast[uint8](i * 3 + 1)
-      p0[i] = cast[uint8](i * 17 + 5)
-      p1[i] = cast[uint8](i * 13 + 9)
-    let rk = expandKey128(key)
-    let w0 = aesEncBlock(rk, p0)
-    let w1 = aesEncBlock(rk, p1)
-    var c0, c1: array[16, uint8]
-    jitVaesYmm2x(rk, p0, p1, c0, c1)
-    check c0 == w0
-    check c1 == w1

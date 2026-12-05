@@ -610,31 +610,35 @@ when defined(amd64):
       o1[i] = oo[16 + i]
 
   test "vpclmulqdq matches legacy pclmulqdq":
-    if not hostHasVpclmulqdq():
+    # NOTE: skip() only marks the test (Nim 2.4 executes the body
+    # anyway), so execution itself must be gated (see test_aesni).
+    if hostHasVpclmulqdq():
+      var a: array[16, uint8]
+      var b: array[16, uint8]
+      a[0] = 1'u8
+      b[0] = 0x1B'u8
+      for imm in [0x00'i64, 0x11]:
+        check jitVexPclmul(a, b, imm) == jitPclmul(a, b, imm)
+      var c: array[16, uint8]
+      var d: array[16, uint8]
+      c[8] = 2'u8
+      d[8] = 3'u8
+      for imm in [0x00'i64, 0x11]:
+        check jitVexPclmul(c, d, imm) == jitPclmul(c, d, imm)
+    else:
       skip()
-    var a: array[16, uint8]
-    var b: array[16, uint8]
-    a[0] = 1'u8
-    b[0] = 0x1B'u8
-    for imm in [0x00'i64, 0x11]:
-      check jitVexPclmul(a, b, imm) == jitPclmul(a, b, imm)
-    var c: array[16, uint8]
-    var d: array[16, uint8]
-    c[8] = 2'u8
-    d[8] = 3'u8
-    for imm in [0x00'i64, 0x11]:
-      check jitVexPclmul(c, d, imm) == jitPclmul(c, d, imm)
 
   test "vpclmulqdq ymm lanes are independent":
-    if not hostHasVpclmulqdq():
+    if hostHasVpclmulqdq():
+      var a0, a1, b0, b1: array[16, uint8]
+      a0[0] = 1'u8
+      b0[0] = 0x1B'u8
+      a1[8] = 2'u8
+      b1[8] = 3'u8
+      for imm in [0x00'i64, 0x11]:
+        var o0, o1: array[16, uint8]
+        jitVexPclmulYmm(a0, a1, b0, b1, imm, o0, o1)
+        check o0 == jitPclmul(a0, b0, imm)
+        check o1 == jitPclmul(a1, b1, imm)
+    else:
       skip()
-    var a0, a1, b0, b1: array[16, uint8]
-    a0[0] = 1'u8
-    b0[0] = 0x1B'u8
-    a1[8] = 2'u8
-    b1[8] = 3'u8
-    for imm in [0x00'i64, 0x11]:
-      var o0, o1: array[16, uint8]
-      jitVexPclmulYmm(a0, a1, b0, b1, imm, o0, o1)
-      check o0 == jitPclmul(a0, b0, imm)
-      check o1 == jitPclmul(a1, b1, imm)
