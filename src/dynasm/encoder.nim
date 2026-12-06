@@ -1310,6 +1310,7 @@ proc vexArithOpcode*(mn: string): uint8 =
   of "vpunpckhdq": 0x6A'u8
   of "vpunpcklqdq": 0x6C'u8
   of "vpunpckhqdq": 0x6D'u8
+  of "vpmuludq": 0xF4'u8
   else:
     raise impossibleRelocation("unknown VEX arith " & mn)
 

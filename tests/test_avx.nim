@@ -58,6 +58,21 @@ test "vpshufb encodings":
     0xC4'u8, 0xE2'u8, 0x75'u8, 0x00'u8, 0x00'u8,
     0xC4'u8, 0x42'u8, 0x31'u8, 0x00'u8, 0xC2'u8]
 
+test "vpmuludq encodings":
+  ## AVX/AVX2 even-lane dword multiply for the Poly1305 batch kernel.
+  ## Every byte pinned against `clang -mavx2` (AT&T syntax).
+  var v = initVecAssembler(0)
+  dynasm v:
+    arch x64
+    vpmuludq xmm0, xmm1, xmm2
+    vpmuludq ymm0, ymm1, ymm2
+    vpmuludq ymm0, ymm1, [rax]
+    vpmuludq xmm8, xmm9, xmm10
+  check v.finalize() == @[0xC5'u8, 0xF1'u8, 0xF4'u8, 0xC2'u8,
+    0xC5'u8, 0xF5'u8, 0xF4'u8, 0xC2'u8,
+    0xC5'u8, 0xF5'u8, 0xF4'u8, 0x00'u8,
+    0xC4'u8, 0x41'u8, 0x31'u8, 0xF4'u8, 0xC2'u8]
+
 test "vex unpack + perm2 + broadcast + andn encodings":
   ## AVX2 SoA transpose set for the 8-way SHA-256 batch kernel.
   ## Every byte pinned against `clang -mavx2` (AT&T syntax).
@@ -757,6 +772,29 @@ when defined(amd64):
     buf.destroy()
     o
 
+  proc jitVexMuludq(a, b: array[32, uint8]): array[32, uint8] =
+    var asmObj = newAssembler(akX64)
+    var x = a
+    var y = b
+    var o: array[32, uint8]
+    dynasm asmObj:
+      arch x64
+      alias aptr, rdi, rcx
+      alias bptr, rsi, rdx
+      alias outptr, rdx, r8
+      vmovdqu ymm0, [aptr]
+      vmovdqu ymm1, [bptr]
+      vpmuludq ymm0, ymm0, ymm1
+      vmovdqu [outptr], ymm0
+      vzeroupper()
+      ret()
+    var buf = asmObj.finalize()
+    type Fn = proc(a, b, c: pointer) {.cdecl.}
+    let f = cast[Fn](buf.ptrAt(AssemblyOffset(0)))
+    f(addr x, addr y, addr o)
+    buf.destroy()
+    o
+
   proc jitVexUnpack(a, b: array[32, uint8], mn: string): array[32, uint8] =
     var asmObj = newAssembler(akX64)
     var x = a
@@ -1062,6 +1100,28 @@ when defined(amd64):
       for i in 0 ..< 32:
         let laneBase = i and 16
         check o[i] == x[laneBase + (15 - (i - laneBase))]
+    else:
+      skip()
+
+  test "vpmuludq matches scalar":
+    if hostHasAvx2():
+      var a: array[32, uint8]
+      var b: array[32, uint8]
+      for i in 0 ..< 32:
+        a[i] = cast[uint8](i * 13 + 1)
+        b[i] = cast[uint8](i * 7 + 5)
+      let o = jitVexMuludq(a, b)
+      proc lane32(x: array[32, uint8], l: int): uint32 =
+        uint32(x[4*l]) or (uint32(x[4*l+1]) shl 8) or
+          (uint32(x[4*l+2]) shl 16) or (uint32(x[4*l+3]) shl 24)
+      proc checkLane(o: array[32, uint8], l: int, w: uint64) =
+        for k in 0 ..< 8:
+          check o[8*l+k] == cast[uint8]((w shr (8*k)) and 0xFF'u64)
+      # YMM has 4 even-lane multiplies (dwords 0,2,4,6 -> qwords 0..3)
+      for l in [0, 2, 4, 6]:
+        let q = l div 2
+        let w = uint64(lane32(a, l)) * uint64(lane32(b, l))
+        checkLane(o, q, w)
     else:
       skip()
 

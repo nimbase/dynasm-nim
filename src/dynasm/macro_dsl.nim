@@ -475,7 +475,7 @@ const polyVecMnemonics = ["pmuludq", "paddq", "pand"]
 # no general AVX.
 const vexArithMnemonics = ["vpaddd", "vpxor", "vpand", "vpandn",
   "vpaddq", "vpor", "vpunpckldq", "vpunpckhdq", "vpunpcklqdq",
-  "vpunpckhqdq"]
+  "vpunpckhqdq", "vpmuludq"]
 const vexShufdMnemonic = "vpshufd"
 const vexShiftMnemonics = ["vpslld", "vpsrld", "vpsllq", "vpsrlq"]
 const vexMovMnemonic = "vmovdqu"
