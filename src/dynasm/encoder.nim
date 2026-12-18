@@ -957,6 +957,44 @@ proc encMovsdRegMem*(a: var auto, dst: Register, mem: MemOp, isX64: bool) =
 proc encMovsdMemReg*(a: var auto, mem: MemOp, src: Register, isX64: bool) =
   encSseMemReg(a, 0xF2'u8, 0x11'u8, mem, src, isX64)
 
+proc encMovqXmmGpr*(a: var auto, dst, src: Register) =
+  ## MOVQ xmm, r64: 66 REX.W 0F 6E /r (dst is the ModRM reg field).
+  let t = rexForRM(true, dst, src, MemOp(hasBase: false), false)
+  a.push(0x66'u8)
+  emitRexIfNeeded(a, t.w, t.r, t.x, t.b, t.force)
+  a.push(0x0F'u8)
+  a.push(0x6E'u8)
+  a.push(modrmByte(3, dst.code and 7, src.code and 7))
+
+proc encMovqGprXmm*(a: var auto, dst, src: Register) =
+  ## MOVQ r64, xmm: 66 REX.W 0F 7E /r (src is the ModRM reg field).
+  let t = rexForRM(true, src, dst, MemOp(hasBase: false), false)
+  a.push(0x66'u8)
+  emitRexIfNeeded(a, t.w, t.r, t.x, t.b, t.force)
+  a.push(0x0F'u8)
+  a.push(0x7E'u8)
+  a.push(modrmByte(3, src.code and 7, dst.code and 7))
+
+proc encMovqRegMem*(a: var auto, dst: Register, mem: MemOp,
+    isX64: bool) =
+  ## MOVQ xmm, m64: 66 REX.W 0F 6E /r.
+  let t = rexForRM(true, dst, Register(code: 0, cls: rcGpr), mem, true)
+  a.push(0x66'u8)
+  emitRexIfNeeded(a, t.w, t.r, t.x, t.b, t.force)
+  a.push(0x0F'u8)
+  a.push(0x6E'u8)
+  emitMemModRMSIB(a, mem, dst.code and 7, isX64)
+
+proc encMovqMemReg*(a: var auto, mem: MemOp, src: Register,
+    isX64: bool) =
+  ## MOVQ m64, xmm: 66 REX.W 0F 7E /r (ModRM reg holds the xmm source).
+  let t = rexForRM(true, src, Register(code: 0, cls: rcGpr), mem, true)
+  a.push(0x66'u8)
+  emitRexIfNeeded(a, t.w, t.r, t.x, t.b, t.force)
+  a.push(0x0F'u8)
+  a.push(0x7E'u8)
+  emitMemModRMSIB(a, mem, src.code and 7, isX64)
+
 proc encUcomisdRegReg*(a: var auto, lhs, rhs: Register) =
   encSseRegReg(a, 0x66'u8, 0x2E'u8, lhs, rhs)
 

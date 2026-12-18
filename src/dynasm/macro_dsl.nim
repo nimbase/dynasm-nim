@@ -428,7 +428,7 @@ const cmovccMnemonics = ["cmovo", "cmovno", "cmovb", "cmovnae", "cmovc",
 
 # x64 SSE scalar-double + packed-double subset (implied m64/m128 memory
 # operands; the cvt forms carry an explicit 32/64-bit integer side).
-const sseMnemonics = ["movsd", "addsd", "subsd", "mulsd", "divsd",
+const sseMnemonics = ["movsd", "movq", "addsd", "subsd", "mulsd", "divsd",
   "sqrtsd", "minsd", "maxsd", "ucomisd", "cvtsi2sd", "cvttsd2si", "xorpd",
   "movapd", "movupd", "addpd", "subpd", "mulpd", "divpd", "sqrtpd",
   "maxpd", "minpd", "andpd", "orpd"]
@@ -1384,6 +1384,50 @@ proc validateMovsd(args: seq[NimNode], aliases: Table[string, string],
     validateSseMemReg("movsd", args[0], aliases, stmt)
   if s.kind == oskMem:
     validateSseMemReg("movsd", args[1], aliases, stmt)
+
+proc validateMovq(args: seq[NimNode], aliases: Table[string, string],
+    stmt: NimNode) =
+  ## `movq` moves a qword between an XMM register and a GPR/m64:
+  ## exactly one side must be XMM (66 REX.W 0F 6E loads xmm from
+  ## gpr/m64, 66 REX.W 0F 7E stores gpr/m64 from xmm). XMM-to-XMM is
+  ## rejected: the 6E encoding would silently read the rm field as a
+  ## GPR number.
+  let d = classifyOperand(args[0], aliases)
+  let s = classifyOperand(args[1], aliases)
+  if d.kind == oskMem and s.kind == oskMem:
+    error("dynasm: 'movq' cannot move memory to memory", stmt)
+  if d.kind in {oskImm, oskLabel} or s.kind in {oskImm, oskLabel}:
+    error("dynasm: 'movq' needs an XMM register on one side and a " &
+      "GPR or m64 memory operand on the other", stmt)
+  var dXmm = false
+  var sXmm = false
+  if d.kind == oskReg:
+    if isXmmOperand(d):
+      dXmm = true
+    else:
+      if isVecCls(d.cls):
+        error("dynasm: 'movq' destination must be an XMM or 64-bit " &
+          "general-purpose register or m64 memory", args[0])
+      if d.size != "" and d.size != "szNone" and d.size != "sz64":
+        error("dynasm: 'movq' general-purpose operand must be " &
+          "64-bit, e.g. rax", args[0])
+  if s.kind == oskReg:
+    if isXmmOperand(s):
+      sXmm = true
+    else:
+      if isVecCls(s.cls):
+        error("dynasm: 'movq' source must be an XMM or 64-bit " &
+          "general-purpose register or m64 memory", args[1])
+      if s.size != "" and s.size != "szNone" and s.size != "sz64":
+        error("dynasm: 'movq' general-purpose operand must be " &
+          "64-bit, e.g. rax", args[1])
+  if dXmm == sXmm:
+    error("dynasm: 'movq' needs exactly one XMM side (xmm,gpr/m64 or " &
+      "gpr/m64,xmm)", stmt)
+  if d.kind == oskMem:
+    validateSseMemReg("movq", args[0], aliases, stmt)
+  if s.kind == oskMem:
+    validateSseMemReg("movq", args[1], aliases, stmt)
 
 proc validateAluSd(mn: string, args: seq[NimNode],
     aliases: Table[string, string], stmt: NimNode) =
@@ -2688,6 +2732,15 @@ macro dynasm*(ops: untyped, body: untyped): untyped =
       let d = opAst(0)
       let s = opAst(1)
       result.add(quote do: dynasmMovzx(`o`, `d`, `s`, `isX64Lit`))
+      continue
+    elif mn in ["movq"]:
+      if args.len != 2:
+        error("movq needs 2 args", stmt)
+      validateSseCommon(mn, args, aliases, curIsX64, stmt)
+      validateMovq(args, aliases, stmt)
+      let d = opAst(0)
+      let s = opAst(1)
+      result.add(quote do: dynasmMovq(`o`, `d`, `s`, `isX64Lit`))
       continue
     elif mn in ["movsd"]:
       if args.len != 2:

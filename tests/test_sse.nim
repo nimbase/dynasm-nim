@@ -496,3 +496,83 @@ when defined(amd64):
     check o[0] == 2.0
     check o[1] == 3.5
     buf.destroy()
+
+test "sse movq encodings":
+  # 66 REX.W 0F 6E (xmm <- gpr/m64) and 66 REX.W 0F 7E (gpr/m64 <- xmm);
+  # goldens cross-checked against clang's assembler output.
+  var v = initVecAssembler(0)
+  dynasm v:
+    arch x64
+    movq xmm0, rax
+    movq xmm0, r12
+    movq rax, xmm0
+    movq r12, xmm0
+    movq xmm8, r9
+  check v.finalize() == @[0x66'u8, 0x48, 0x0F, 0x6E, 0xC0,
+    0x66, 0x49, 0x0F, 0x6E, 0xC4,
+    0x66, 0x48, 0x0F, 0x7E, 0xC0,
+    0x66, 0x49, 0x0F, 0x7E, 0xC4,
+    0x66, 0x4D, 0x0F, 0x6E, 0xC1]
+  var v2 = initVecAssembler(0)
+  dynasm v2:
+    arch x64
+    movq xmm0, [rax]
+    movq [rax], xmm0
+    movq xmm0, [rbx + rcx*8 + 16]
+  check v2.finalize() == @[0x66'u8, 0x48, 0x0F, 0x6E, 0x00,
+    0x66, 0x48, 0x0F, 0x7E, 0x00,
+    0x66, 0x48, 0x0F, 0x6E, 0x44, 0xCB, 0x10]
+
+test "sse movq operand rules are enforced":
+  accepts:
+    block:
+      var v = initVecAssembler(0)
+      dynasm v:
+        arch x64
+        movq xmm0, rax
+        movq rax, xmm0
+        movq xmm1, [rbx]
+        movq [rbx], xmm1
+  rejects:
+    block:
+      var v = initVecAssembler(0)
+      dynasm v:
+        arch x64
+        movq xmm0, xmm1
+  rejects:
+    block:
+      var v = initVecAssembler(0)
+      dynasm v:
+        arch x64
+        movq rax, rcx
+  rejects:
+    block:
+      var v = initVecAssembler(0)
+      dynasm v:
+        arch x64
+        movq xmm0, eax
+  rejects:
+    block:
+      var v = initVecAssembler(0)
+      dynasm v:
+        arch x64
+        movq [rax], [rbx]
+
+when defined(amd64):
+  test "sse movq execution round-trip":
+    var a = newAssembler(akX64)
+    dynasm a:
+      arch x64
+      movq xmm8, rdi
+      movq rax, xmm8
+      movq xmm0, rax
+      movq [rsi], xmm0
+      ret()
+    var buf = a.finalize()
+    type FnQ = proc(o: pointer, dst: pointer): int64 {.cdecl.}
+    let f = cast[FnQ](buf.ptrAt(AssemblyOffset(0)))
+    var cell: int64 = 0
+    let sentinel = cast[int64](0x40391D3C000123'u64)
+    check f(cast[pointer](sentinel), addr cell) == sentinel
+    check cell == sentinel
+    buf.destroy()

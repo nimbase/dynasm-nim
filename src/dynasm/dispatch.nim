@@ -352,6 +352,24 @@ proc dynasmMovsd*(a: var auto, dst, src: Operand, isX64: bool) =
   else:
     raise impossibleRelocation("unsupported movsd operands")
 
+proc dynasmMovq*(a: var auto, dst, src: Operand, isX64: bool) =
+  ## MOVQ between XMM and GPR/m64 (validator guarantees exactly one
+  ## XMM side): 6E loads into xmm, 7E stores out of xmm. The reg/reg
+  ## direction is picked by operand class, not position.
+  if dst.kind == okReg and src.kind == okReg:
+    if dst.reg.cls == rcXmm and src.reg.cls == rcGpr:
+      encMovqXmmGpr(a, dst.reg, src.reg)
+    elif dst.reg.cls == rcGpr and src.reg.cls == rcXmm:
+      encMovqGprXmm(a, dst.reg, src.reg)
+    else:
+      raise impossibleRelocation("unsupported movq register operands")
+  elif dst.kind == okReg and dst.reg.cls == rcXmm and src.kind == okMem:
+    encMovqRegMem(a, dst.reg, src.mem, isX64)
+  elif dst.kind == okMem and src.kind == okReg and src.reg.cls == rcXmm:
+    encMovqMemReg(a, dst.mem, src.reg, isX64)
+  else:
+    raise impossibleRelocation("unsupported movq operands")
+
 proc dynasmAluSd*(a: var auto, mn: string, dst, src: Operand,
     isX64: bool) =
   if dst.kind == okReg and src.kind == okReg:
