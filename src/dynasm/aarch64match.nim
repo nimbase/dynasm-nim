@@ -390,7 +390,12 @@ proc a64Classify(mn: string, node: NimNode,
           return A64Arg(shape: asLbl, node: node)
   if node.kind == nnkBracket:
     let mem = a64ParseMem(mn, node, aliases, stmt)
-    return A64Arg(shape: mem.shape, node: node, mem: mem)
+    # Bind before returning: `return A64Arg(...)` loses `shape`
+    # (reads back as asX) under the Nim 2.4.4 compile-time VM when
+    # the nested `mem` field is set, so every [base, imm] operand
+    # mismatched as (X, X). A named local survives the return copy.
+    let arg = A64Arg(shape: mem.shape, node: node, mem: mem)
+    return arg
   # Fallback: dynamic immediate expression.
   A64Arg(shape: asImm, node: node)
 
