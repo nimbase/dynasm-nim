@@ -300,3 +300,61 @@ test "aarch64 add/sub sp with register":
   check word(code, 4) == 0xCB0903FF'u32
   check word(code, 8) == 0x8B020020'u32
   check word(code, 12) == 0xD65F03C0'u32
+
+test "aarch64 smulh/umulh":
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    smulh x0, x1, x2
+    umulh x0, x1, x2
+    smulh x12, x9, x10
+    umulh x12, x10, x9
+    ret()
+  let code = ops.finalize()
+  check word(code, 0) == 0x9B427C20'u32
+  check word(code, 4) == 0x9BC27C20'u32
+  check word(code, 8) == 0x9B4A7D2C'u32
+  check word(code, 12) == 0x9BC97D4C'u32 # umulh x12, x10, x9
+  check word(code, 16) == 0xD65F03C0'u32
+
+test "aarch64 ldrsw":
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    ldrsw x0, [x1, 8]
+    ldrsw x3, [x4]
+    ldrsw x5, [x6, 32]
+    ret()
+  let code = ops.finalize()
+  check word(code, 0) == 0xB9800820'u32
+  check word(code, 4) == 0xB9800083'u32
+  check word(code, 8) == 0xB98020C5'u32
+  check word(code, 12) == 0xD65F03C0'u32
+
+test "aarch64 extends":
+  var ops = initVecAssembler(0)
+  dynasm ops:
+    arch aarch64
+    sxtb x0, w1
+    sxth x0, w1
+    sxtw x0, w1
+    uxtb x0, w1
+    uxth x0, w1
+    uxtw x0, w1
+    sxtb w0, w1
+    sxth w0, w1
+    uxtb w0, w1
+    uxth w0, w1
+    ret()
+  let code = ops.finalize()
+  check word(code, 0) == 0x93401C20'u32
+  check word(code, 4) == 0x93403C20'u32
+  check word(code, 8) == 0x93407C20'u32
+  check word(code, 12) == 0x53001C20'u32
+  check word(code, 16) == 0x53003C20'u32
+  check word(code, 20) == 0xD3407C20'u32
+  check word(code, 24) == 0x13001C20'u32
+  check word(code, 28) == 0x13003C20'u32
+  check word(code, 32) == 0x53001C20'u32
+  check word(code, 36) == 0x53003C20'u32
+  check word(code, 40) == 0xD65F03C0'u32

@@ -55,6 +55,7 @@ type
     fCryptoRRR ## crypto 3-reg (pmull): R(0), R(5), R(16), Q untouched
     fMemU     ## unsigned-offset ldr/str: Uscaled(10,12,s)
     fMemU0    ## byte lane ldrb/strb: Ubits(10,12), unscaled
+    fMemU2    ## ldrsw: Uscaled(10,12,2)
     fMem9     ## pre/post-index ldr/str: Sbits(12,9)
     fPair     ## ldp/stp: Sscaled(15,7,s)
     fCsel     ## csel/csinc: R(0), R(5), R(16) + cond at 12
@@ -332,6 +333,44 @@ proc a64Entries*(mn: string): seq[A64Entry] =
       (0x9AC00800'u32, [asX, asX, asX, asNone, asNone], fRRR, -1),
       (0x1AC00800'u32, [asW, asW, asW, asNone, asNone], fRRR, -1),
     ]
+  of "smulh":
+    @[
+      (0x9B407C00'u32, [asX, asX, asX, asNone, asNone], fRRR, -1),
+    ]
+  of "umulh":
+    @[
+      (0x9BC07C00'u32, [asX, asX, asX, asNone, asNone], fRRR, -1),
+    ]
+  # Extend aliases are SBFX/UBFX with immr=0 baked into the base
+  # (imms = width-1 in bits 10..15); fRRn writes Rd/Rn fields.
+  of "sxtb":
+    @[
+      (0x93401C00'u32, [asX, asW, asNone, asNone, asNone], fRRn, -1),
+      (0x13001C00'u32, [asW, asW, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "sxth":
+    @[
+      (0x93403C00'u32, [asX, asW, asNone, asNone, asNone], fRRn, -1),
+      (0x13003C00'u32, [asW, asW, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "sxtw":
+    @[
+      (0x93407C00'u32, [asX, asW, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "uxtb":
+    @[
+      (0x53001C00'u32, [asX, asW, asNone, asNone, asNone], fRRn, -1),
+      (0x53001C00'u32, [asW, asW, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "uxth":
+    @[
+      (0x53003C00'u32, [asX, asW, asNone, asNone, asNone], fRRn, -1),
+      (0x53003C00'u32, [asW, asW, asNone, asNone, asNone], fRRn, -1),
+    ]
+  of "uxtw":
+    @[
+      (0xD3407C00'u32, [asX, asW, asNone, asNone, asNone], fRRn, -1),
+    ]
   of "ldr":
     @[
       (0xF9400000'u32, [asX, asMemOff, asNone, asNone, asNone], fMemU, -1),
@@ -376,6 +415,11 @@ proc a64Entries*(mn: string): seq[A64Entry] =
       (0x1C000000'u32, [asS, asLbl, asNone, asNone, asNone], fBr, AarchBCond),
       (0x5C000000'u32, [asD, asLbl, asNone, asNone, asNone], fBr, AarchBCond),
       (0x9C000000'u32, [asQ, asLbl, asNone, asNone, asNone], fBr, AarchBCond),
+    ]
+  of "ldrsw":
+    @[
+      (0xB9800000'u32, [asX, asMemOff, asNone, asNone, asNone], fMemU2, -1),
+      (0xB9800000'u32, [asX, asMemBase, asNone, asNone, asNone], fMemU2, -1),
     ]
   of "str":
     @[
@@ -789,7 +833,7 @@ proc a64Entries*(mn: string): seq[A64Entry] =
   else:
     @[]
 
-proc a64Mnemonics*(): array[85, string] =
+proc a64Mnemonics*(): array[94, string] =
   ["mov", "mov.inverted", "mov.logical", "movz", "movn", "movk",
     "add", "adds", "sub", "subs", "cmp", "cmn",
     "and", "orr", "eor", "ands", "tst", "mvn", "neg",
@@ -802,4 +846,5 @@ proc a64Mnemonics*(): array[85, string] =
     "fcmp", "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
     "frintn", "frintp", "frintm", "frintz", "frinta", "frintx", "frinti",
     "dup", "movi", "shl", "ushr", "ext", "pmull", "pmull2", "rev64",
-    "trn1", "bic"]
+    "trn1", "bic", "smulh", "umulh", "ldrsw", "sxtb", "sxth", "sxtw",
+    "uxtb", "uxth", "uxtw"]

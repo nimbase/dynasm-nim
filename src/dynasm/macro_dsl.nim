@@ -524,7 +524,8 @@ const a64InstrWords = ["mov", "mov.inverted", "mov.logical", "movz",
   "fcmp", "fcmpe", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt",
   "frintn", "frintp", "frintm", "frintz", "frinta", "frintx", "frinti",
   "dup", "movi", "shl", "ushr", "ext", "pmull", "pmull2", "rev64",
-  "trn1", "bic", "cset"]
+  "trn1", "bic", "cset", "smulh", "umulh", "ldrsw", "sxtb", "sxth",
+  "sxtw", "uxtb", "uxth", "uxtw"]
 
 # AArch64-only words (unknown to x86): used for "needs arch aarch64"
 # diagnostics in x64/x86 blocks. Dual mnemonics (valid x86 too, like
@@ -540,7 +541,8 @@ const a64OnlyWords = ["mov.inverted", "mov.logical", "movz", "movn",
   "frintn", "frintp", "frintm", "frintz", "frinta", "frintx", "frinti",
   "dup",
   "movi", "ushr", "ext", "pmull", "pmull2", "rev64", "trn1",
-  "bic", "cset"]
+  "bic", "cset", "smulh", "umulh", "ldrsw", "sxtb", "sxth", "sxtw",
+  "uxtb", "uxth", "uxtw"]
 
 # Statement heads that are Nim, not assembly (Command/Call form only;
 # `let`/`if`/`for`/etc. have their own node kinds and pass through).
