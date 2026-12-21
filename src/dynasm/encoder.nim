@@ -584,10 +584,27 @@ proc encJccShort*(a: var auto, mn: string, lr: LabelRef) =
     raise impossibleRelocation("jcc short absolute")
 
 proc setccCode(mn: string): uint8 =
-  ## SETcc shares condition encodings with Jcc: map setXX -> jXX.
-  if mn.len > 3 and mn[0..2] == "set":
-    return jccCode("j" & mn[3..^1])
-  raise impossibleRelocation("unknown setcc " & mn)
+  ## SETcc shares condition encodings with Jcc. Compare full mnemonics to
+  ## avoid building a temporary "j" & suffix string at JIT compile time.
+  case mn
+  of "seto": 0
+  of "setno": 1
+  of "setb", "setnae", "setc": 2
+  of "setnb", "setae", "setnc": 3
+  of "setz", "sete": 4
+  of "setnz", "setne": 5
+  of "setbe", "setna": 6
+  of "seta", "setnbe": 7
+  of "sets": 8
+  of "setns": 9
+  of "setp", "setpe": 10
+  of "setnp", "setpo": 11
+  of "setl", "setnge": 12
+  of "setge", "setnl": 13
+  of "setle", "setng": 14
+  of "setg", "setnle": 15
+  else:
+    raise impossibleRelocation("unknown setcc")
 
 proc encSetccReg*(a: var auto, mn: string, reg: Register) =
   ## SETcc r8: 0F 9x /0. REX.B for r8b-r15b, forced REX for

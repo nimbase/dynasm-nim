@@ -26,8 +26,12 @@ proc emitWord(a: var auto, w: uint32) =
 
 proc rcode(r: Register): uint32 = uint32(r.code and 31)
 
-proc badImm*(msg: string): ref DynasmError =
-  impossibleRelocation(msg)
+when defined(nogc):
+  template badImm*(msg: untyped): ref DynasmError =
+    impossibleRelocation(msg)
+else:
+  proc badImm*(msg: string): ref DynasmError =
+    impossibleRelocation(msg)
 
 proc encodeFloatImm*(bits: uint32): int =
   ## Floating-point immediate (fmov), or -1. Port of dynasm-rs

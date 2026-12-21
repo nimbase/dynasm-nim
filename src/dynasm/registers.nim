@@ -3,6 +3,7 @@
 ## x86.rs and aarch64.rs.
 
 import ./types
+import ./labels
 
 type
   RegClass* = enum
@@ -241,8 +242,7 @@ type
     case isLabel*: bool
     of true:
       lkind*: LabelRefKind
-      lname*: string
-      dynExpr*: string  ## placeholder, real expr handled in macro via id
+      lname*: LabelName
       dynId*: int       ## resolved at macro expansion when possible
       loff*: int
     of false:
@@ -302,15 +302,27 @@ const
   A64ExtUxtw* = 4
 
 proc fwd*(name: string, off: int = 0): LabelRef =
+  LabelRef(isLabel: true, lkind: lrForward, lname: initLabelName(name), loff: off)
+proc fwd*(name: LabelName, off: int = 0): LabelRef =
   LabelRef(isLabel: true, lkind: lrForward, lname: name, loff: off)
+proc fwd*(name: cstring, off: int = 0): LabelRef =
+  LabelRef(isLabel: true, lkind: lrForward, lname: initLabelName(name), loff: off)
 proc bwd*(name: string, off: int = 0): LabelRef =
+  LabelRef(isLabel: true, lkind: lrBackward, lname: initLabelName(name), loff: off)
+proc bwd*(name: LabelName, off: int = 0): LabelRef =
   LabelRef(isLabel: true, lkind: lrBackward, lname: name, loff: off)
+proc bwd*(name: cstring, off: int = 0): LabelRef =
+  LabelRef(isLabel: true, lkind: lrBackward, lname: initLabelName(name), loff: off)
 proc glob*(name: string, off: int = 0): LabelRef =
+  LabelRef(isLabel: true, lkind: lrGlobal, lname: initLabelName(name), loff: off)
+proc glob*(name: LabelName, off: int = 0): LabelRef =
   LabelRef(isLabel: true, lkind: lrGlobal, lname: name, loff: off)
+proc glob*(name: cstring, off: int = 0): LabelRef =
+  LabelRef(isLabel: true, lkind: lrGlobal, lname: initLabelName(name), loff: off)
 proc dynLbl*(id: int, off: int = 0): LabelRef =
-  LabelRef(isLabel: true, lkind: lrDynamic, lname: "", dynId: id, loff: off)
+  LabelRef(isLabel: true, lkind: lrDynamic, dynId: id, loff: off)
 proc extAddr*(a: int, off: int = 0): LabelRef =
-  LabelRef(isLabel: true, lkind: lrAbsolute, lname: "", dynId: a, loff: off)
+  LabelRef(isLabel: true, lkind: lrAbsolute, dynId: a, loff: off)
 
 # Size marker helpers usable in DSL: byte(x), word(x), dword(x), qword(x)
 # return Operand so `mov dl, byte(5)` works at runtime too.
@@ -324,15 +336,13 @@ proc oword*(v: int64): Operand = immOp(v, sz128)
 proc xmmword*(v: int64): Operand = immOp(v, sz128)
 
 proc dynLbl*(id: DynamicLabel, off: int = 0): LabelRef =
-  LabelRef(isLabel: true, lkind: lrDynamic, lname: "", dynId: int(id),
-    loff: off)
+  LabelRef(isLabel: true, lkind: lrDynamic, dynId: int(id), loff: off)
 proc dyn*(id: DynamicLabel, off: int = 0): LabelRef {.inline.} =
   dynLbl(id, off)
 proc dyn*(id: int, off: int = 0): LabelRef {.inline.} =
   dynLbl(id, off)
 proc extAddrPtr*(a: pointer, off: int = 0): LabelRef =
-  LabelRef(isLabel: true, lkind: lrAbsolute, lname: "", dynId: cast[int](a),
-    loff: off)
+  LabelRef(isLabel: true, lkind: lrAbsolute, dynId: cast[int](a), loff: off)
 
 proc byte*(r: Register): Operand = regOp(r, sz8)
 proc word*(r: Register): Operand = regOp(r, sz16)

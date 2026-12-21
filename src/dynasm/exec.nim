@@ -118,7 +118,7 @@ proc allocWritable*(size: int): tuple[mem: pointer, mapped: int] =
     let m = VirtualAlloc(nil, SIZE_T(size), MEM_COMMIT or MEM_RESERVE,
       PAGE_READWRITE)
     if m == nil:
-      raise newException(IOError, "VirtualAlloc failed")
+      raise ioError( "VirtualAlloc failed")
     (m, size)
   else:
     var flags = MAP_PRIVATE or MAP_ANONYMOUS
@@ -126,7 +126,7 @@ proc allocWritable*(size: int): tuple[mem: pointer, mapped: int] =
       flags = flags or MAP_JIT.cint
     let m = mmap(nil, size, PROT_READ or PROT_WRITE, flags, -1, 0)
     if m == MAP_FAILED:
-      raise newException(IOError, "mmap failed")
+      raise ioError( "mmap failed")
     (m, size)
 
 proc makeExecutableNoFlush*(mem: pointer, mapped: int) =
@@ -138,16 +138,16 @@ proc makeExecutableNoFlush*(mem: pointer, mapped: int) =
     var oldProtect: WinDword
     if VirtualProtect(mem, SIZE_T(mapped), PAGE_EXECUTE_READ,
         addr oldProtect) == 0:
-      raise newException(IOError, "VirtualProtect RX failed")
+      raise ioError( "VirtualProtect RX failed")
   elif defined(macosx) and defined(arm64):
     # MAP_JIT pages need all three: gate closed, RX transition
     # (executing a RW page raises SIGBUS on Apple Silicon), flush.
     jitAllowWrites(false)
     if mprotect(mem, mapped, PROT_READ or PROT_EXEC) != 0:
-      raise newException(IOError, "mprotect RX failed")
+      raise ioError( "mprotect RX failed")
   else:
     if mprotect(mem, mapped, PROT_READ or PROT_EXEC) != 0:
-      raise newException(IOError, "mprotect RX failed")
+      raise ioError( "mprotect RX failed")
 
 proc makeExecutable*(mem: pointer, mapped, length: int) =
   makeExecutableNoFlush(mem, mapped)
@@ -165,17 +165,17 @@ proc makeWritable*(mem: pointer, mapped: int) =
     var oldProtect: WinDword
     if VirtualProtect(mem, SIZE_T(mapped), PAGE_READWRITE,
         addr oldProtect) == 0:
-      raise newException(IOError, "VirtualProtect RW failed")
+      raise ioError( "VirtualProtect RW failed")
   elif defined(macosx) and defined(arm64):
     # RX->RW must also go through mprotect: after the first commit
     # the mapping is RX, and the open gate alone does not restore
     # writability.
     if mprotect(mem, mapped, PROT_READ or PROT_WRITE) != 0:
-      raise newException(IOError, "mprotect RW failed")
+      raise ioError( "mprotect RW failed")
     jitAllowWrites(true)
   else:
     if mprotect(mem, mapped, PROT_READ or PROT_WRITE) != 0:
-      raise newException(IOError, "mprotect RW failed")
+      raise ioError( "mprotect RW failed")
 
 proc freeMapping*(mem: pointer, mapped: int) =
   if mem == nil: return

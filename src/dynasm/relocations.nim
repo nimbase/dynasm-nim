@@ -1,6 +1,8 @@
 ## Relocation model for x64/x86 (SimpleRelocation only).
 ## Mirrors runtime/src/relocations.rs.
 
+import ./types
+
 type
   RelocationKind* = enum
     rkRelative = 0      ## PC-relative, no adjust on move
@@ -63,7 +65,7 @@ proc fromEncoding*(code: uint8): SimpleRelocation =
   if (code shr 6) == 0 and (code and 0x3F'u8) >= 0x04'u8:
     let id = int(code) - 4
     if id < 0 or id > 4:
-      raise newException(ValueError,
+      raise valueError(
         "invalid aarch64 relocation code: " & $id)
     return SimpleRelocation(kind: rkRelative, size: rsDWord,
       arch: int8(id))
@@ -76,7 +78,7 @@ proc fromEncoding*(code: uint8): SimpleRelocation =
     of 2: rsDWord
     of 3: rsQWord
     else:
-      raise newException(ValueError,
+      raise valueError(
         "invalid complex relocation code for x64/x86: " & $e)
   SimpleRelocation(kind: k, size: s, arch: -1)
 

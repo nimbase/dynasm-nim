@@ -2,7 +2,6 @@
 ## Mirrors runtime/src/lib.rs + components.rs (SimpleRelocation plus
 ## AArch64 arch-specific relocations).
 
-import std/tables
 import ./types
 import ./relocations
 import ./labels
@@ -44,6 +43,19 @@ proc relocValue*(loc: PatchLoc, target, bufAddr: int): int64 =
       target
   int64(base + loc.targetOffset)
 
+proc patchAtRaw(loc: PatchLoc, buf: ptr UncheckedArray[byte], bufLen,
+    bufOffset, bufAddr, target: int) =
+  let (start, len) = loc.patchRange(bufOffset)
+  assert start >= 0 and start + len <= bufLen
+  let v = loc.relocValue(target, bufAddr)
+  var tmp: array[8, byte]
+  for i in 0..<len:
+    tmp[i] = buf[start + i]
+  if not loc.relocation.writeValue(tmp.toOpenArray(0, len - 1), v):
+    raise impossibleRelocation("value out of range")
+  for i in 0..<len:
+    buf[start + i] = tmp[i]
+
 proc patchAt*(loc: PatchLoc, buf: var openArray[byte], bufOffset: int,
     bufAddr, target: int) =
   let (start, len) = loc.patchRange(bufOffset)
@@ -58,6 +70,26 @@ proc patchAt*(loc: PatchLoc, buf: var openArray[byte], bufOffset: int,
     raise impossibleRelocation("value out of range")
   for i in 0..<len:
     buf[start + i] = tmp[i]
+
+proc adjustAtRaw(loc: PatchLoc, buf: ptr UncheckedArray[byte], bufLen,
+    bufOffset, adjustment: int) =
+  case loc.relocation.kind
+  of rkRelative, rkAbsolute:
+    return
+  of rkRelToAbs, rkAbsToRel:
+    let (start, len) = loc.patchRange(bufOffset)
+    assert start >= 0 and start + len <= bufLen
+    var tmp: array[8, byte]
+    for i in 0..<len:
+      tmp[i] = buf[start + i]
+    let cur = loc.relocation.readValue(tmp.toOpenArray(0, len - 1))
+    let nv =
+      if loc.relocation.kind == rkRelToAbs: cur - int64(adjustment)
+      else: cur + int64(adjustment)
+    if not loc.relocation.writeValue(tmp.toOpenArray(0, len - 1), nv):
+      raise impossibleRelocation("managed adjust out of range")
+    for i in 0..<len:
+      buf[start + i] = tmp[i]
 
 proc adjustAt*(loc: PatchLoc, buf: var openArray[byte], bufOffset: int,
     adjustment: int) =
@@ -82,7 +114,94 @@ proc needsAdjustment*(loc: PatchLoc): bool =
   loc.relocation.kind == rkRelToAbs or loc.relocation.kind == rkAbsToRel
 
 # --------------------------------------------------------------------------
-# SimpleAssembler
+# Raw byte buffer / raw array helpers (no Nim GC memory)
+# --------------------------------------------------------------------------
+
+type
+  RawBytes = object
+    data: ptr UncheckedArray[byte]
+    len: int
+    cap: int
+
+  RawArray[T] = object
+    data: ptr UncheckedArray[T]
+    len: int
+    cap: int
+
+proc freeRaw(b: var RawBytes) =
+  if b.data != nil:
+    dealloc(cast[pointer](b.data))
+    b.data = nil
+  b.len = 0
+  b.cap = 0
+
+proc ensureCap(b: var RawBytes, need: int) =
+  if need <= b.cap:
+    return
+  var newCap = if b.cap == 0: 64 else: b.cap
+  while newCap < need:
+    newCap *= 2
+  let mem = if b.data == nil:
+    alloc0(newCap)
+  else:
+    realloc(cast[pointer](b.data), newCap)
+  assert mem != nil
+  if b.cap == 0:
+    zeroMem(mem, newCap)
+  else:
+    zeroMem(cast[pointer](cast[int](mem) + b.cap), newCap - b.cap)
+  b.data = cast[ptr UncheckedArray[byte]](mem)
+  b.cap = newCap
+
+proc addRaw(b: var RawBytes, v: byte) {.inline.} =
+  ensureCap(b, b.len + 1)
+  b.data[b.len] = v
+  inc b.len
+
+proc addRawBytes(b: var RawBytes, src: ptr UncheckedArray[byte], n: int) =
+  if n <= 0:
+    return
+  ensureCap(b, b.len + n)
+  copyMem(cast[pointer](cast[int](b.data) + b.len),
+    cast[pointer](src), n)
+  b.len += n
+
+proc freeRaw[T](a: var RawArray[T]) =
+  if a.data != nil:
+    dealloc(cast[pointer](a.data))
+    a.data = nil
+  a.len = 0
+  a.cap = 0
+
+proc ensureCap[T](a: var RawArray[T], need: int) =
+  if need <= a.cap:
+    return
+  var newCap = if a.cap == 0: 8 else: a.cap
+  while newCap < need:
+    newCap *= 2
+  let mem = if a.data == nil:
+    alloc0(newCap * sizeof(T))
+  else:
+    realloc(cast[pointer](a.data), newCap * sizeof(T))
+  assert mem != nil
+  if a.cap == 0:
+    zeroMem(mem, newCap * sizeof(T))
+  else:
+    zeroMem(cast[pointer](cast[int](mem) + a.cap * sizeof(T)),
+      (newCap - a.cap) * sizeof(T))
+  a.data = cast[ptr UncheckedArray[T]](mem)
+  a.cap = newCap
+
+proc addRaw[T](a: var RawArray[T], v: T) {.inline.} =
+  ensureCap(a, a.len + 1)
+  a.data[a.len] = v
+  inc a.len
+
+proc clearRaw[T](a: var RawArray[T]) =
+  a.len = 0
+
+# --------------------------------------------------------------------------
+# SimpleAssembler (managed byte seq convenience API)
 # --------------------------------------------------------------------------
 
 type
@@ -144,7 +263,7 @@ proc extendBytes*(a: var SimpleAssembler, data: openArray[byte]) =
 proc finalize*(a: SimpleAssembler): seq[byte] = a.ops
 
 # --------------------------------------------------------------------------
-# VecAssembler
+# VecAssembler (in-memory byte vector API)
 # --------------------------------------------------------------------------
 
 type
@@ -213,14 +332,20 @@ proc extendBytes*(a: var VecAssembler, data: openArray[byte]) =
 proc newDynamicLabel*(a: var VecAssembler): DynamicLabel =
   a.labels.newDynamicLabel()
 
-proc localLabel*(a: var VecAssembler, name: string) =
+proc localLabel*(a: var VecAssembler, name: LabelName) =
   a.labels.defineLocal(name, a.offset())
 
-proc globalLabel*(a: var VecAssembler, name: string) =
+proc localLabel*(a: var VecAssembler, name: string) =
+  a.localLabel(initLabelName(name))
+
+proc globalLabel*(a: var VecAssembler, name: LabelName) =
   try:
     a.labels.defineGlobal(name, a.offset())
   except DynasmError as e:
     a.error = e
+
+proc globalLabel*(a: var VecAssembler, name: string) =
+  a.globalLabel(initLabelName(name))
 
 proc dynamicLabel*(a: var VecAssembler, id: DynamicLabel) =
   try:
@@ -228,7 +353,7 @@ proc dynamicLabel*(a: var VecAssembler, id: DynamicLabel) =
   except DynasmError as e:
     a.error = e
 
-proc forwardReloc*(a: var VecAssembler, name: string, targetOffset: int,
+proc forwardReloc*(a: var VecAssembler, name: LabelName, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
   let r = fromEncoding(enc)
   let loc = int(a.offset())
@@ -239,23 +364,35 @@ proc forwardReloc*(a: var VecAssembler, name: string, targetOffset: int,
   a.staticTargets.add((newPatchLoc(loc, targetOffset, fieldOffset,
     refOffset, r), lbl))
 
-proc backwardReloc*(a: var VecAssembler, name: string, targetOffset: int,
+proc forwardReloc*(a: var VecAssembler, name: string, targetOffset: int,
+    fieldOffset, refOffset: int, enc: uint8) =
+  a.forwardReloc(initLabelName(name), targetOffset, fieldOffset, refOffset, enc)
+
+proc backwardReloc*(a: var VecAssembler, name: LabelName, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
   let r = fromEncoding(enc)
   let loc = int(a.offset())
   let pl = a.labels.placeLocalReference(name)
   if not pl.found:
-    a.error = unknownLabel(name, lkLocal)
+    a.error = unknownLabel("", lkLocal)
     return
   a.staticTargets.add((newPatchLoc(loc, targetOffset, fieldOffset,
     refOffset, r), pl.label))
 
-proc globalReloc*(a: var VecAssembler, name: string, targetOffset: int,
+proc backwardReloc*(a: var VecAssembler, name: string, targetOffset: int,
+    fieldOffset, refOffset: int, enc: uint8) =
+  a.backwardReloc(initLabelName(name), targetOffset, fieldOffset, refOffset, enc)
+
+proc globalReloc*(a: var VecAssembler, name: LabelName, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
   let r = fromEncoding(enc)
   let loc = int(a.offset())
   a.staticTargets.add((newPatchLoc(loc, targetOffset, fieldOffset,
     refOffset, r), globalLabel(name)))
+
+proc globalReloc*(a: var VecAssembler, name: string, targetOffset: int,
+    fieldOffset, refOffset: int, enc: uint8) =
+  a.globalReloc(initLabelName(name), targetOffset, fieldOffset, refOffset, enc)
 
 proc dynamicReloc*(a: var VecAssembler, id: DynamicLabel, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
@@ -286,7 +423,7 @@ proc commit*(a: var VecAssembler) =
     try:
       loc.patchAt(a.ops, 0, a.baseAddr, target)
     except DynasmError:
-      raise impossibleRelocation("static " & lbl.name)
+      raise impossibleRelocation("static")
   let dyns = a.dynamicTargets
   a.dynamicTargets = @[]
   for (loc, id) in dyns:
@@ -298,20 +435,33 @@ proc commit*(a: var VecAssembler) =
 
 proc finalize*(a: var VecAssembler): seq[byte] =
   a.commit()
-  a.ops
+  result = a.ops
+  destroyLabelRegistry(a.labels)
 
 # --------------------------------------------------------------------------
-# Assembler (full JIT, executable memory)
+# Assembler (full JIT, executable memory, raw/no-GC internal storage)
 # --------------------------------------------------------------------------
 
 type
+  StaticTarget = object
+    loc: PatchLoc
+    label: StaticLabel
+
+  DynamicTarget = object
+    loc: PatchLoc
+    id: DynamicLabel
+
+  ManagedEntry = object
+    offset: int
+    loc: PatchLoc
+
   Assembler* = object
-    staging*: seq[byte]
-    committed*: seq[byte]
+    staging: RawBytes
+    committed: RawBytes
     labels*: LabelRegistry
-    staticTargets*: seq[tuple[loc: PatchLoc, label: StaticLabel]]
-    dynamicTargets*: seq[tuple[loc: PatchLoc, id: DynamicLabel]]
-    managed*: Table[int, PatchLoc]
+    staticTargets: RawArray[StaticTarget]
+    dynamicTargets: RawArray[DynamicTarget]
+    managed: RawArray[ManagedEntry]
     error*: ref DynasmError
     execBuf*: ExecutableBuffer
     arch*: ArchKind
@@ -321,58 +471,63 @@ proc execAddr*(a: Assembler): int =
 
 proc initAssembler*(arch: ArchKind = akX64,
     initialSize: int = DefaultPageSize): Assembler =
-  result.staging = @[]
-  result.committed = @[]
+  result = default(Assembler)
   result.labels = initLabelRegistry()
-  result.staticTargets = @[]
-  result.dynamicTargets = @[]
-  result.managed = initTable[int, PatchLoc]()
   result.arch = arch
   result.execBuf = newExecutableBuffer(initialSize)
 
 proc newAssembler*(arch: ArchKind = akX64): Assembler =
   initAssembler(arch)
 
+proc destroy*(a: var Assembler) =
+  ## Release assembler-owned buffers. Safe after `finalize` or `commit`.
+  freeRaw(a.staging)
+  freeRaw(a.committed)
+  freeRaw(a.staticTargets)
+  freeRaw(a.dynamicTargets)
+  freeRaw(a.managed)
+  destroyLabelRegistry(a.labels)
+
 proc offset*(a: Assembler): AssemblyOffset =
   AssemblyOffset(a.committed.len + a.staging.len)
 
-proc push*(a: var Assembler, b: byte) = a.staging.add(b)
-proc pushI8*(a: var Assembler, v: int8) = a.staging.add(cast[byte](v))
+proc push*(a: var Assembler, b: byte) = a.staging.addRaw(b)
+proc pushI8*(a: var Assembler, v: int8) = a.staging.addRaw(cast[byte](v))
 proc pushI16*(a: var Assembler, v: int16) =
   let u = cast[uint16](v)
-  a.staging.add(byte(u and 0xFF)); a.staging.add(byte((u shr 8) and 0xFF))
+  a.staging.addRaw(byte(u and 0xFF)); a.staging.addRaw(byte((u shr 8) and 0xFF))
 proc pushI32*(a: var Assembler, v: int32) =
   let u = cast[uint32](v)
-  a.staging.add(byte(u and 0xFF))
-  a.staging.add(byte((u shr 8) and 0xFF))
-  a.staging.add(byte((u shr 16) and 0xFF))
-  a.staging.add(byte((u shr 24) and 0xFF))
+  a.staging.addRaw(byte(u and 0xFF))
+  a.staging.addRaw(byte((u shr 8) and 0xFF))
+  a.staging.addRaw(byte((u shr 16) and 0xFF))
+  a.staging.addRaw(byte((u shr 24) and 0xFF))
 proc pushI64*(a: var Assembler, v: int64) =
   let u = cast[uint64](v)
-  a.staging.add(byte(u and 0xFF))
-  a.staging.add(byte((u shr 8) and 0xFF))
-  a.staging.add(byte((u shr 16) and 0xFF))
-  a.staging.add(byte((u shr 24) and 0xFF))
-  a.staging.add(byte((u shr 32) and 0xFF))
-  a.staging.add(byte((u shr 40) and 0xFF))
-  a.staging.add(byte((u shr 48) and 0xFF))
-  a.staging.add(byte((u shr 56) and 0xFF))
+  a.staging.addRaw(byte(u and 0xFF))
+  a.staging.addRaw(byte((u shr 8) and 0xFF))
+  a.staging.addRaw(byte((u shr 16) and 0xFF))
+  a.staging.addRaw(byte((u shr 24) and 0xFF))
+  a.staging.addRaw(byte((u shr 32) and 0xFF))
+  a.staging.addRaw(byte((u shr 40) and 0xFF))
+  a.staging.addRaw(byte((u shr 48) and 0xFF))
+  a.staging.addRaw(byte((u shr 56) and 0xFF))
 proc pushU16*(a: var Assembler, v: uint16) =
-  a.staging.add(byte(v and 0xFF)); a.staging.add(byte((v shr 8) and 0xFF))
+  a.staging.addRaw(byte(v and 0xFF)); a.staging.addRaw(byte((v shr 8) and 0xFF))
 proc pushU32*(a: var Assembler, v: uint32) =
-  a.staging.add(byte(v and 0xFF))
-  a.staging.add(byte((v shr 8) and 0xFF))
-  a.staging.add(byte((v shr 16) and 0xFF))
-  a.staging.add(byte((v shr 24) and 0xFF))
+  a.staging.addRaw(byte(v and 0xFF))
+  a.staging.addRaw(byte((v shr 8) and 0xFF))
+  a.staging.addRaw(byte((v shr 16) and 0xFF))
+  a.staging.addRaw(byte((v shr 24) and 0xFF))
 proc pushU64*(a: var Assembler, v: uint64) =
-  a.staging.add(byte(v and 0xFF))
-  a.staging.add(byte((v shr 8) and 0xFF))
-  a.staging.add(byte((v shr 16) and 0xFF))
-  a.staging.add(byte((v shr 24) and 0xFF))
-  a.staging.add(byte((v shr 32) and 0xFF))
-  a.staging.add(byte((v shr 40) and 0xFF))
-  a.staging.add(byte((v shr 48) and 0xFF))
-  a.staging.add(byte((v shr 56) and 0xFF))
+  a.staging.addRaw(byte(v and 0xFF))
+  a.staging.addRaw(byte((v shr 8) and 0xFF))
+  a.staging.addRaw(byte((v shr 16) and 0xFF))
+  a.staging.addRaw(byte((v shr 24) and 0xFF))
+  a.staging.addRaw(byte((v shr 32) and 0xFF))
+  a.staging.addRaw(byte((v shr 40) and 0xFF))
+  a.staging.addRaw(byte((v shr 48) and 0xFF))
+  a.staging.addRaw(byte((v shr 56) and 0xFF))
 
 proc align*(a: var Assembler, alignment: int, with: byte = 0x90) =
   if alignment <= 1: return
@@ -382,19 +537,35 @@ proc align*(a: var Assembler, alignment: int, with: byte = 0x90) =
     m = int(a.offset()) mod alignment
 
 proc extendBytes*(a: var Assembler, data: openArray[byte]) =
-  a.staging.add(data)
+  for b in data:
+    a.staging.addRaw(b)
 
 proc newDynamicLabel*(a: var Assembler): DynamicLabel =
   a.labels.newDynamicLabel()
 
-proc localLabel*(a: var Assembler, name: string) =
-  a.labels.defineLocal(name, a.offset())
+proc localLabel*(a: var Assembler, name: LabelName) =
+  try:
+    a.labels.defineLocal(name, a.offset())
+  except DynasmError as e:
+    a.error = e
 
-proc globalLabel*(a: var Assembler, name: string) =
+proc localLabel*(a: var Assembler, name: string) =
+  a.localLabel(initLabelName(name))
+
+proc localLabel*(a: var Assembler, name: cstring) =
+  a.localLabel(initLabelName(name))
+
+proc globalLabel*(a: var Assembler, name: LabelName) =
   try:
     a.labels.defineGlobal(name, a.offset())
   except DynasmError as e:
     a.error = e
+
+proc globalLabel*(a: var Assembler, name: string) =
+  a.globalLabel(initLabelName(name))
+
+proc globalLabel*(a: var Assembler, name: cstring) =
+  a.globalLabel(initLabelName(name))
 
 proc dynamicLabel*(a: var Assembler, id: DynamicLabel) =
   try:
@@ -402,7 +573,7 @@ proc dynamicLabel*(a: var Assembler, id: DynamicLabel) =
   except DynasmError as e:
     a.error = e
 
-proc forwardReloc*(a: var Assembler, name: string, targetOffset: int,
+proc forwardReloc*(a: var Assembler, name: LabelName, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
   let r = fromEncoding(enc)
   let loc = int(a.offset())
@@ -410,33 +581,56 @@ proc forwardReloc*(a: var Assembler, name: string, targetOffset: int,
   let lbl =
     if pl.found: pl.label.nextLocal()
     else: firstLocal(name)
-  a.staticTargets.add((newPatchLoc(loc, targetOffset, fieldOffset,
-    refOffset, r), lbl))
+  a.staticTargets.addRaw(StaticTarget(
+    loc: newPatchLoc(loc, targetOffset, fieldOffset, refOffset, r),
+    label: lbl))
 
-proc backwardReloc*(a: var Assembler, name: string, targetOffset: int,
+proc forwardReloc*(a: var Assembler, name: string, targetOffset: int,
+    fieldOffset, refOffset: int, enc: uint8) =
+  a.forwardReloc(initLabelName(name), targetOffset, fieldOffset, refOffset, enc)
+
+proc backwardReloc*(a: var Assembler, name: LabelName, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
   let r = fromEncoding(enc)
   let loc = int(a.offset())
   let pl = a.labels.placeLocalReference(name)
   if not pl.found:
-    a.error = unknownLabel(name, lkLocal)
+    a.error = unknownLabel("", lkLocal)
     return
-  a.staticTargets.add((newPatchLoc(loc, targetOffset, fieldOffset,
-    refOffset, r), pl.label))
+  a.staticTargets.addRaw(StaticTarget(
+    loc: newPatchLoc(loc, targetOffset, fieldOffset, refOffset, r),
+    label: pl.label))
 
-proc globalReloc*(a: var Assembler, name: string, targetOffset: int,
+proc backwardReloc*(a: var Assembler, name: string, targetOffset: int,
+    fieldOffset, refOffset: int, enc: uint8) =
+  a.backwardReloc(initLabelName(name), targetOffset, fieldOffset, refOffset, enc)
+
+proc globalReloc*(a: var Assembler, name: LabelName, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
   let r = fromEncoding(enc)
   let loc = int(a.offset())
-  a.staticTargets.add((newPatchLoc(loc, targetOffset, fieldOffset,
-    refOffset, r), globalLabel(name)))
+  a.staticTargets.addRaw(StaticTarget(
+    loc: newPatchLoc(loc, targetOffset, fieldOffset, refOffset, r),
+    label: globalLabel(name)))
+
+proc globalReloc*(a: var Assembler, name: string, targetOffset: int,
+    fieldOffset, refOffset: int, enc: uint8) =
+  a.globalReloc(initLabelName(name), targetOffset, fieldOffset, refOffset, enc)
 
 proc dynamicReloc*(a: var Assembler, id: DynamicLabel, targetOffset: int,
     fieldOffset, refOffset: int, enc: uint8) =
   let r = fromEncoding(enc)
   let loc = int(a.offset())
-  a.dynamicTargets.add((newPatchLoc(loc, targetOffset, fieldOffset,
-    refOffset, r), id))
+  a.dynamicTargets.addRaw(DynamicTarget(
+    loc: newPatchLoc(loc, targetOffset, fieldOffset, refOffset, r),
+    id: id))
+
+proc setManaged(a: var Assembler, offset: int, loc: PatchLoc) =
+  for i in 0 ..< a.managed.len:
+    if a.managed.data[i].offset == offset:
+      a.managed.data[i].loc = loc
+      return
+  a.managed.addRaw(ManagedEntry(offset: offset, loc: loc))
 
 proc valueReloc*(a: var Assembler, value: int, fieldOffset, refOffset: int,
     enc: uint8) =
@@ -445,12 +639,12 @@ proc valueReloc*(a: var Assembler, value: int, fieldOffset, refOffset: int,
   let pl = newPatchLoc(loc, 0, fieldOffset, refOffset, r)
   let bufOff = a.committed.len
   try:
-    pl.patchAt(a.staging, bufOff, a.execAddr, value)
+    pl.patchAtRaw(a.staging.data, a.staging.len, bufOff, a.execAddr, value)
   except DynasmError as e:
     a.error = e
     return
   if pl.needsAdjustment:
-    a.managed[loc - pl.fieldOffset] = pl
+    setManaged(a, loc - pl.fieldOffset, pl)
 
 proc encodeRelocs*(a: var Assembler) =
   if a.error != nil:
@@ -459,26 +653,28 @@ proc encodeRelocs*(a: var Assembler) =
     raise e
   let bufOff = a.committed.len
   let bufAddr = a.execAddr
-  let statics = a.staticTargets
-  a.staticTargets = @[]
-  for (loc, lbl) in statics:
+  for i in 0 ..< a.staticTargets.len:
+    let loc = a.staticTargets.data[i].loc
+    let lbl = a.staticTargets.data[i].label
     let target = int(a.labels.resolveStatic(lbl))
     try:
-      loc.patchAt(a.staging, bufOff, bufAddr, target)
+      loc.patchAtRaw(a.staging.data, a.staging.len, bufOff, bufAddr, target)
     except DynasmError:
-      raise impossibleRelocation("static " & lbl.name)
+      raise impossibleRelocation("static")
     if loc.needsAdjustment:
-      a.managed[loc.location - loc.fieldOffset] = loc
-  let dyns = a.dynamicTargets
-  a.dynamicTargets = @[]
-  for (loc, id) in dyns:
+      setManaged(a, loc.location - loc.fieldOffset, loc)
+  clearRaw(a.staticTargets)
+  for i in 0 ..< a.dynamicTargets.len:
+    let loc = a.dynamicTargets.data[i].loc
+    let id = a.dynamicTargets.data[i].id
     let target = int(a.labels.resolveDynamic(id))
     try:
-      loc.patchAt(a.staging, bufOff, bufAddr, target)
+      loc.patchAtRaw(a.staging.data, a.staging.len, bufOff, bufAddr, target)
     except DynasmError:
       raise impossibleRelocation("dynamic")
     if loc.needsAdjustment:
-      a.managed[loc.location - loc.fieldOffset] = loc
+      setManaged(a, loc.location - loc.fieldOffset, loc)
+  clearRaw(a.dynamicTargets)
 
 proc ensureExecCapacity*(a: var Assembler, need: int) =
   if need <= a.execBuf.mappedSize: return
@@ -494,48 +690,34 @@ proc ensureExecCapacity*(a: var Assembler, need: int) =
   let delta = newAddr - oldAddr
   if delta != 0 and a.managed.len > 0 and a.committed.len > 0:
     # Adjust the committed copy once, then mirror it into the new
-    # mapping: same result as adjusting both, with one pass and no
-    # temporary seq allocation.
-    for _, loc in a.managed.mpairs:
-      loc.adjustAt(a.committed, 0, delta)
-      # keep managed loc itself unchanged (location is offset-based)
-  # copy committed bytes (already adjusted if needed)
+    # mapping: same result as adjusting both, with one pass.
+    for i in 0 ..< a.managed.len:
+      var loc = a.managed.data[i].loc
+      loc.adjustAtRaw(a.committed.data, a.committed.len, 0, delta)
   if a.committed.len > 0:
-    copyMem(nm, unsafeAddr a.committed[0], a.committed.len)
+    copyMem(nm, a.committed.data, a.committed.len)
   freeMapping(a.execBuf.mem, a.execBuf.mappedSize)
   makeExecutableNoFlush(nm, newSize)
   if a.committed.len > 0:
-    # Copied committed bytes need invalidating on the fresh mapping;
-    # scope it to their range instead of the whole (larger) mapping.
     flushCache(nm, a.committed.len)
   a.execBuf.mem = nm
   a.execBuf.mappedSize = newSize
-  # length will be set on commit
 
 proc commit*(a: var Assembler) =
   a.encodeRelocs()
   let newEnd = a.committed.len + a.staging.len
   a.ensureExecCapacity(max(newEnd, 1))
-  # make writable, copy staging, make executable
   makeWritable(a.execBuf.mem, a.execBuf.mappedSize)
   if a.staging.len > 0:
     copyMem(cast[pointer](cast[int](a.execBuf.mem) + a.committed.len),
-      unsafeAddr a.staging[0], a.staging.len)
-  # On fresh realloc, committed bytes were already copied with adjustment.
-  # On in-place grow, managed relocs do not need adjustment (same base).
+      a.staging.data, a.staging.len)
   makeExecutableNoFlush(a.execBuf.mem, a.execBuf.mappedSize)
   if a.staging.len > 0:
-    # Invalidate only the freshly written bytes (AArch64; no-op on
-    # x86, which is coherent). Previously committed bytes were
-    # flushed by their own commit (or by ensureExecCapacity above).
     flushCache(cast[pointer](cast[int](a.execBuf.mem) + a.committed.len),
       a.staging.len)
   if a.staging.len > 0:
-    let oldLen = a.committed.len
-    a.committed.setLen(oldLen + a.staging.len)
-    copyMem(addr a.committed[oldLen], unsafeAddr a.staging[0],
-      a.staging.len)
-  a.staging.setLen(0)
+    a.committed.addRawBytes(a.staging.data, a.staging.len)
+    a.staging.len = 0
   a.execBuf.length = a.committed.len
   if a.error != nil:
     let e = a.error
@@ -547,10 +729,21 @@ proc finalize*(a: var Assembler): ExecutableBuffer =
   # transfer ownership: copy struct, clear source to avoid double free
   result = a.execBuf
   a.execBuf = ExecutableBuffer(mem: nil, mappedSize: 0, length: 0)
+  freeRaw(a.staging)
+  freeRaw(a.committed)
+  freeRaw(a.staticTargets)
+  freeRaw(a.dynamicTargets)
+  freeRaw(a.managed)
+  destroyLabelRegistry(a.labels)
 
 proc readerPtr*(a: Assembler, off: AssemblyOffset): pointer =
   assert a.execBuf.mem != nil
   cast[pointer](cast[int](a.execBuf.mem) + int(off))
 
-proc committedBytes*(a: Assembler): seq[byte] =
-  a.committed & a.staging
+when not defined(nogc):
+  proc committedBytes*(a: Assembler): seq[byte] =
+    result = newSeq[byte](a.committed.len + a.staging.len)
+    if a.committed.len > 0:
+      copyMem(addr result[0], a.committed.data, a.committed.len)
+    if a.staging.len > 0:
+      copyMem(addr result[a.committed.len], a.staging.data, a.staging.len)
