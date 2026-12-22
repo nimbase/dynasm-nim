@@ -563,10 +563,12 @@ when defined(amd64):
     var a = newAssembler(akX64)
     dynasm a:
       arch x64
-      movq xmm8, rdi
+      alias vp, rdi, rcx
+      alias op, rsi, rdx
+      movq xmm8, vp
       movq rax, xmm8
       movq xmm0, rax
-      movq [rsi], xmm0
+      movq [op], xmm0
       ret()
     var buf = a.finalize()
     type FnQ = proc(o: pointer, dst: pointer): int64 {.cdecl.}
